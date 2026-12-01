@@ -1,0 +1,57 @@
+name: backend
+
+on:
+  push:
+    paths: ["backend/**", ".github/workflows/backend.yml"]
+  pull_request:
+    paths: ["backend/**", ".github/workflows/backend.yml"]
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      # Uses fixture filings and a scripted model: no network, no API keys.
+      - run: python -m pytest -q
+
+  # Real-model evaluation gate. Runs only when started by hand, because each run costs money.
+  # Needs: labeled questions in backend/evals/questions/multi_step.jsonl, a reviewed baseline in
+  # backend/evals/baselines/graph.json, repository variables AGENT_PROVIDER and AGENT_MODEL,
+  # and the provider's API key as a secret.
+  eval-gate:
+    if: github.event_name == 'workflow_dispatch'
+    needs: tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      AGENT_PROVIDER: ${{ vars.AGENT_PROVIDER }}
+      AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements.txt
+      - name: Check inputs exist
+        run: |
+          test -f evals/questions/multi_step.jsonl || { echo "::error::Add labeled questions at backend/evals/questions/multi_step.jsonl"; exit 1; }
+          test -f evals/baselines/graph.json || { echo "::error::Commit a reviewed baseline at backend/evals/baselines/graph.json"; exit 1; }
+      - run: python -m evals.run_eval --config graph --store sec --questions evals/questions/multi_step.jsonl --split dev --out evals/results/graph.json
+      - run: python -m evals.check_regression evals/results/graph.json evals/baselines/graph.json --margin 0.05

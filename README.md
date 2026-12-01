@@ -89,6 +89,105 @@ The financial table viewer keeps the three core statements easy to reach:
 | GET | `/api/financials/{cik}` | Return XBRL-derived financial highlights |
 | GET | `/api/autocomplete?q={query}` | Suggest tickers and company names |
 | POST | `/api/ask` | Ask the local filing-aware RAG system a question |
+| POST | `/api/agent/ask` | Ask the multi-step filing agent; streams steps, then a verified answer |
+
+## Filing agent
+
+The single-pass RAG above stays the fast default. For questions that need several filings, several
+lookups or arithmetic, `POST /api/agent/ask` runs an agent built with LangChain and LangGraph:
+
+```mermaid
+flowchart LR
+  Q["Question"] --> P["plan: model with tools"]
+  P -- "tool calls" --> T["tools"] --> P
+  P -- "done" --> D["draft: structured answer"] --> V["verify: deterministic checks"]
+  V -- "passes" --> A["answer"]
+  V -- "fails, retry left" --> P
+  V -- "fails, no retry left" --> N["not enough evidence"]
+```
+
+- **Tools** (`backend/agent/toolkit.py`): `search_filing` (wraps the existing hybrid retrieval through a
+  LangChain retriever), `get_financial_statement`, `get_xbrl_metric`, `compute_ratio`, `compare_periods`
+  and `compare_risk_factors`. Every result carries its accession number and locator. Arithmetic happens
+  in Python, not in the model.
+- **Verify** (`backend/agent/verify.py`): every quote must appear verbatim in a tool result, every number
+  must match a returned or computed value, and every citation must point at a source from this
+  conversation. One retry with the failures named, then "not enough evidence" with only the claims that
+  passed.
+- **Limits** per question: 6 tool rounds, 1 verify retry, and a token or dollar budget.
+- **Memory**: pass the same `thread_id` to ask follow-up questions. Conversations are kept in memory, or in
+  SQLite when `AGENT_CHECKPOINT_DB` is set.
+
+Configuration (environment variables):
+
+| Variable | Meaning |
+| --- | --- |
+| `AGENT_PROVIDER` | `ollama` (default), `groq`, `openai` or `anthropic` |
+| `AGENT_MODEL` | Model name for that provider. Required except for Ollama (`llama3.2`). Pick one that calls tools reliably; small local models often do not. |
+| `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | The provider's key. Keep keys out of the repository. |
+| `AGENT_MAX_TOOL_ROUNDS`, `AGENT_MAX_VERIFY_RETRIES`, `AGENT_MAX_TOKENS`, `AGENT_MAX_COST_USD` | Limits per question |
+| `AGENT_PRICE_INPUT_PER_MTOK`, `AGENT_PRICE_OUTPUT_PER_MTOK` | Dollars per million tokens, for cost estimates and the dollar cap |
+| `AGENT_CHECKPOINT_DB` | Path to a SQLite file for conversation memory |
+| `AGENT_FIXTURES_DIR` | Serve saved filings instead of live SEC data, for example `tests/fixtures/data` |
+
+```bash
+curl -N -X POST http://127.0.0.1:8000/api/agent/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "How did AAPL gross margin change from 2023 to 2025, and what risk factors were added?"}'
+```
+
+The response is newline-delimited JSON: `start`, then `tool_call`, `tool_result`, `draft` and
+`verification` events, then `final` with the answer. Send `"stream": false` for the final result only.
+
+### Tracing
+
+Set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` and optionally `LANGSMITH_PROJECT` to trace every run
+(per-node latency, tool inputs and outputs, tokens) in LangSmith. No code changes are needed.
+
+### MCP server
+
+The same six tools are available read-only to assistants such as Claude Desktop or Cursor through the
+Model Context Protocol, over standard input and output. Add this to the client's MCP configuration
+(`claude_desktop_config.json` or `.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "sec-filings": {
+      "command": "/absolute/path/to/sec-dashboard/backend/.venv/bin/python",
+      "args": ["/absolute/path/to/sec-dashboard/backend/mcp_server.py"]
+    }
+  }
+}
+```
+
+### Tests
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Tests use two fictional companies in `backend/tests/fixtures/data` (regenerate with
+`python -m tests.fixtures.make_fixtures`) and a scripted chat model, so they need no network or API keys.
+
+### Evaluation
+
+`backend/evals` compares three configurations on the same questions: today's RAG, a LangChain
+`create_agent` baseline with the same tools, and the custom graph.
+
+```bash
+cd backend
+python -m evals.run_eval --config graph --store fixtures --questions evals/questions/fixture_questions.jsonl
+python -m evals.run_eval --config rag --store sec --questions evals/questions/multi_step.jsonl --split dev
+python -m evals.report evals/results/rag.json evals/results/baseline.json evals/results/graph.json
+python -m evals.check_regression evals/results/graph.json evals/baselines/graph.json --margin 0.05
+```
+
+`evals/questions/multi_step_template.jsonl` shows the question format with real tickers; the expected
+answers are left empty to be labeled by hand. The question format and metrics are described in
+`evals/metrics.py`. Design choices are recorded in `docs/decisions/`.
 
 ## Project Layout
 
@@ -100,7 +199,12 @@ sec-dashboard/
 │   ├── parser.py
 │   ├── rag.py
 │   ├── models.py
+│   ├── mcp_server.py
+│   ├── agent/          # tools, retriever adapter, LangGraph agent, verify step
+│   ├── evals/          # evaluation runner, metrics, question files
+│   ├── tests/
 │   └── routes/
+│       ├── agent.py
 │       └── filings.py
 ├── frontend/
 │   └── src/
@@ -113,8 +217,7 @@ sec-dashboard/
 │       └── services/
 │           └── api.ts
 └── docs/
-    ├── TECHNICAL_GUIDE.md
-    └── RAG_ARCHITECTURE.md
+    └── decisions/
 ```
 
 ## Configuration

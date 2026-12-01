@@ -5,3 +5,19 @@ beautifulsoup4==4.12.3
 lxml==5.3.0
 pydantic==2.9.2
 python-dotenv==1.0.1
+
+# Multi-step agent (see README "Filing agent"). Exact pins: import paths shift between releases.
+langchain==1.5.2
+langchain-core==1.8.5
+langgraph==1.2.24
+langgraph-prebuilt==1.1.3
+langgraph-checkpoint==4.3.2
+langgraph-checkpoint-sqlite==3.1.3
+aiosqlite==0.22.1
+langsmith==0.16.3
+mcp==1.12.4
+# Chat model providers: install the ones you use.
+langchain-ollama==1.2.0
+langchain-groq==1.2.1
+langchain-openai==1.8.5
+langchain-anthropic==1.7.13

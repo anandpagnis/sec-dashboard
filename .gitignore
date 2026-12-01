@@ -28,3 +28,7 @@ frontend/.vite/
 
 # Logs
 *.log
+
+# Agent evaluation outputs and conversation checkpoints
+backend/evals/results/
+*.sqlite

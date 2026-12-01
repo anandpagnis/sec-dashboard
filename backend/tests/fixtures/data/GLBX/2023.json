@@ -1,0 +1,117 @@
+{
+ "ticker": "GLBX",
+ "cik": "9990002",
+ "company_name": "Globex Industrial Corp.",
+ "accession_number": "0009990002-23-000020",
+ "filing_date": "2023-08-20",
+ "report_date": "2023-06-30",
+ "business": "Globex Industrial Corp. manufactures heavy equipment and replacement parts for construction, mining and energy customers, and provides maintenance services under multi-year contracts. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "risk_factors": "The Company's business, reputation, results of operations, financial condition and stock price can be affected by a number of factors, whether currently known or unknown, including those described below. When any one or more of these risks materialize from time to time, the Company's business could be materially adversely affected. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nMacroeconomic and Industry Risks\n\nVolatility in the price of steel and other raw materials could reduce the Company's margins.\nSteel, copper and aluminum make up a large share of the cost of the Company's industrial equipment, and the Company cannot always pass price increases on to customers. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nDemand for the Company's equipment depends on capital spending in cyclical industries.\nCustomers in construction, mining and energy reduce orders for new equipment when commodity prices or project financing conditions weaken. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nThe Company's pension obligations could require larger cash contributions than expected.\nLower discount rates or weak investment returns would increase the funding needed for the Company's defined benefit plans. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "mda": "Overview\nThe following discussion should be read together with the consolidated financial statements and accompanying notes included elsewhere in this Form 10-K. Amounts are in millions unless stated otherwise. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nNet Sales\nNet sales increased 5% to $20,000 million in 2023 compared to $19,000 million in 2022, driven by higher unit volumes and growth in subscription services.\n\nGross Margin\nGross margin percentage was 35.0% in 2023, compared to 34.5% in 2022. The change reflected product mix, component costs and manufacturing efficiencies.\n\nLiquidity and Capital Resources\nThe Company believes its cash, cash equivalents and cash generated from operations will be sufficient to meet its requirements for at least the next twelve months. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "financials": "The consolidated financial statements are presented in millions of U.S. dollars. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "quantitative": "The Company is exposed to interest rate and foreign currency risk. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "financial_highlights": {},
+ "financial_tables": [
+  {
+   "title": "Income Statement",
+   "raw_title": "Consolidated Statements of Operations (in millions)",
+   "section": "Financial Statements",
+   "rows": [
+    [
+     "Years ended June 30",
+     "2023",
+     "2022",
+     "2021"
+    ],
+    [
+     "Net sales",
+     "$20,000",
+     "$19,000",
+     "$18,000"
+    ],
+    [
+     "Cost of sales",
+     "13,000",
+     "12,445",
+     "11,880"
+    ],
+    [
+     "Gross margin",
+     "7,000",
+     "6,555",
+     "6,120"
+    ],
+    [
+     "Research and development",
+     "1,100",
+     "1,050",
+     "1,000"
+    ],
+    [
+     "Selling, general and administrative",
+     "2,700",
+     "2,600",
+     "2,500"
+    ],
+    [
+     "Operating income",
+     "3,200",
+     "2,905",
+     "2,620"
+    ],
+    [
+     "Net income",
+     "$2,300",
+     "$2,000",
+     "$1,700"
+    ]
+   ],
+   "normalized_text": "Years ended June 30 | 2023 | 2022 | 2021\nNet sales | $20,000 | $19,000 | $18,000\nCost of sales | 13,000 | 12,445 | 11,880\nGross margin | 7,000 | 6,555 | 6,120\nResearch and development | 1,100 | 1,050 | 1,000\nSelling, general and administrative | 2,700 | 2,600 | 2,500\nOperating income | 3,200 | 2,905 | 2,620\nNet income | $2,300 | $2,000 | $1,700",
+   "keywords": [
+    "income",
+    "net sales",
+    "operations"
+   ],
+   "citation_id": "financial_tables:T1"
+  },
+  {
+   "title": "Balance Sheet",
+   "raw_title": "Consolidated Balance Sheets (in millions)",
+   "section": "Financial Statements",
+   "rows": [
+    [
+     "June 30",
+     "2023",
+     "2022"
+    ],
+    [
+     "Total assets",
+     "$22,500",
+     "$22,400"
+    ],
+    [
+     "Total liabilities",
+     "15,000",
+     "15,200"
+    ],
+    [
+     "Total shareholders' equity",
+     "7,500",
+     "7,200"
+    ],
+    [
+     "Total liabilities and shareholders' equity",
+     "$22,500",
+     "$22,400"
+    ]
+   ],
+   "normalized_text": "June 30 | 2023 | 2022\nTotal assets | $22,500 | $22,400\nTotal liabilities | 15,000 | 15,200\nTotal shareholders' equity | 7,500 | 7,200\nTotal liabilities and shareholders' equity | $22,500 | $22,400",
+   "keywords": [
+    "assets",
+    "equity",
+    "liabilities"
+   ],
+   "citation_id": "financial_tables:T2"
+  }
+ ]
+}

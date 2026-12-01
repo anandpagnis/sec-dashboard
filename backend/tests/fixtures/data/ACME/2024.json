@@ -1,0 +1,117 @@
+{
+ "ticker": "ACME",
+ "cik": "9990001",
+ "company_name": "Acme Devices Inc.",
+ "accession_number": "0009990001-25-000010",
+ "filing_date": "2025-02-14",
+ "report_date": "2024-12-31",
+ "business": "Acme Devices Inc. designs and sells connected home devices, including smart thermostats, cameras and door locks, together with a subscription monitoring service. The Company sells through retailers, online marketplaces and its own website, primarily in North America and Europe. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "risk_factors": "The Company's business, reputation, results of operations, financial condition and stock price can be affected by a number of factors, whether currently known or unknown, including those described below. When any one or more of these risks materialize from time to time, the Company's business could be materially adversely affected. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nMacroeconomic and Industry Risks\n\nThe Company's operations depend on a limited number of suppliers located outside the United States.\nMany components used in the Company's devices are available only from single or limited sources, and several of those suppliers operate factories in a small number of countries. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nGlobal economic conditions could materially adversely affect the Company's business, results of operations and financial condition.\nDemand for consumer devices falls when households face inflation, higher interest rates or rising unemployment, and the Company's customers may delay purchases. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nThe Company faces intense competition in the markets for its devices and related services.\nCompetitors with larger budgets introduce new devices quickly, cut prices aggressively and bundle services in ways that can erode the Company's market share. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nThe Company's transition to a new enterprise resource planning system could disrupt its operations.\nThe Company is replacing its order management, inventory and finance systems, and problems during the cutover could delay shipments or financial reporting. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nNew tariffs and trade restrictions could increase the Company's costs and reduce demand for its products.\nGovernments have announced tariffs on imported electronic components and finished devices, and further restrictions could raise the Company's costs or force changes to its supply chain. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "mda": "Overview\nThe following discussion should be read together with the consolidated financial statements and accompanying notes included elsewhere in this Form 10-K. Amounts are in millions unless stated otherwise. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.\n\nNet Sales\nNet sales increased 15% to $11,500 million in 2024 compared to $10,000 million in 2023, driven by higher unit volumes and growth in subscription services.\n\nGross Margin\nGross margin percentage was 42.0% in 2024, compared to 40.0% in 2023. The change reflected product mix, component costs and manufacturing efficiencies.\n\nLiquidity and Capital Resources\nThe Company believes its cash, cash equivalents and cash generated from operations will be sufficient to meet its requirements for at least the next twelve months. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "financials": "The consolidated financial statements are presented in millions of U.S. dollars. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "quantitative": "The Company is exposed to interest rate and foreign currency risk. Any of these factors could reduce net sales, increase costs, and have a material adverse effect on the Company's business, results of operations, financial condition and stock price. The Company may not be able to anticipate or respond to these developments in a timely way.",
+ "financial_highlights": {},
+ "financial_tables": [
+  {
+   "title": "Income Statement",
+   "raw_title": "Consolidated Statements of Operations (in millions)",
+   "section": "Financial Statements",
+   "rows": [
+    [
+     "Years ended December 31",
+     "2024",
+     "2023",
+     "2022"
+    ],
+    [
+     "Net sales",
+     "$11,500",
+     "$10,000",
+     "$9,100"
+    ],
+    [
+     "Cost of sales",
+     "6,670",
+     "6,000",
+     "5,551"
+    ],
+    [
+     "Gross margin",
+     "4,830",
+     "4,000",
+     "3,549"
+    ],
+    [
+     "Research and development",
+     "1,450",
+     "1,300",
+     "1,150"
+    ],
+    [
+     "Selling, general and administrative",
+     "1,800",
+     "1,700",
+     "1,550"
+    ],
+    [
+     "Operating income",
+     "1,580",
+     "1,000",
+     "849"
+    ],
+    [
+     "Net income",
+     "$1,230",
+     "$790",
+     "$660"
+    ]
+   ],
+   "normalized_text": "Years ended December 31 | 2024 | 2023 | 2022\nNet sales | $11,500 | $10,000 | $9,100\nCost of sales | 6,670 | 6,000 | 5,551\nGross margin | 4,830 | 4,000 | 3,549\nResearch and development | 1,450 | 1,300 | 1,150\nSelling, general and administrative | 1,800 | 1,700 | 1,550\nOperating income | 1,580 | 1,000 | 849\nNet income | $1,230 | $790 | $660",
+   "keywords": [
+    "income",
+    "net sales",
+    "operations"
+   ],
+   "citation_id": "financial_tables:T1"
+  },
+  {
+   "title": "Balance Sheet",
+   "raw_title": "Consolidated Balance Sheets (in millions)",
+   "section": "Financial Statements",
+   "rows": [
+    [
+     "December 31",
+     "2024",
+     "2023"
+    ],
+    [
+     "Total assets",
+     "$10,800",
+     "$10,000"
+    ],
+    [
+     "Total liabilities",
+     "6,300",
+     "6,000"
+    ],
+    [
+     "Total shareholders' equity",
+     "4,500",
+     "4,000"
+    ],
+    [
+     "Total liabilities and shareholders' equity",
+     "$10,800",
+     "$10,000"
+    ]
+   ],
+   "normalized_text": "December 31 | 2024 | 2023\nTotal assets | $10,800 | $10,000\nTotal liabilities | 6,300 | 6,000\nTotal shareholders' equity | 4,500 | 4,000\nTotal liabilities and shareholders' equity | $10,800 | $10,000",
+   "keywords": [
+    "assets",
+    "equity",
+    "liabilities"
+   ],
+   "citation_id": "financial_tables:T2"
+  }
+ ]
+}
