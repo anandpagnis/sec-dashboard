@@ -4,6 +4,7 @@ import CompanyOverview from './components/CompanyOverview'
 import FilingsTable from './components/FilingsTable'
 import FinancialHighlights from './components/FinancialHighlights'
 import FinancialTables from './components/FinancialTables'
+import AgentPanel from './components/AgentPanel'
 import LocalQueryPanel from './components/LocalQueryPanel'
 import SectionReader from './components/SectionReader'
 import { searchCompany, getFilingDetail, CompanyInfo, FilingDetail } from './services/api'
@@ -228,6 +229,10 @@ export default function App() {
 
                     <section style={{ marginBottom: 28 }}>
                       <LocalQueryPanel filing={detail} />
+                    </section>
+
+                    <section style={{ marginBottom: 28 }}>
+                      <AgentPanel key={detail.accession_number} filing={detail} />
                     </section>
 
                     {/* Global search across all sections */}

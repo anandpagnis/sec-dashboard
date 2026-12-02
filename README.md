@@ -60,10 +60,13 @@ The app runs at [http://127.0.0.1:5173](http://127.0.0.1:5173).
 ```bash
 ollama pull llama3.2
 ollama pull nomic-embed-text
-ollama serve
+ollama pull qwen3:8b
+OLLAMA_CONTEXT_LENGTH=32768 ollama serve
 ```
 
-The app uses `llama3.2` by default for answers and `nomic-embed-text` for dense retrieval. If Ollama is not available, the Q&A panel falls back to local retrieval so the rest of the app still works.
+The Q&A panel uses `llama3.2` by default for answers and `nomic-embed-text` for dense retrieval. If Ollama is not available, the Q&A panel falls back to local retrieval so the rest of the app still works.
+
+The multi-step agent uses `qwen3:8b` by default, which fits a Mac with 16 GB of memory. With 32 GB or more, `qwen3:14b` or `qwen3:30b-a3b` should do better; set `AGENT_MODEL` to switch. Ollama's default context window (about 4,096 tokens) is too small for the agent; it asks for 32,768 itself, and `OLLAMA_CONTEXT_LENGTH` sets the same for every client.
 
 ## Using the app
 
@@ -123,7 +126,9 @@ Configuration (environment variables):
 | Variable | Meaning |
 | --- | --- |
 | `AGENT_PROVIDER` | `ollama` (default), `groq`, `openai` or `anthropic` |
-| `AGENT_MODEL` | Model name for that provider. Required except for Ollama (`llama3.2`). Pick one that calls tools reliably; small local models often do not. |
+| `AGENT_MODEL` | Model name for that provider. Required except for Ollama (`qwen3:8b`). Pick one that calls tools reliably; very small local models often do not. |
+| `AGENT_OLLAMA_NUM_CTX` | Context window requested from Ollama, in tokens (default 32768) |
+| `AGENT_OLLAMA_REASONING` | `true` (default) lets Qwen3 think before answering and keeps that text out of the answer; `false` turns thinking off for speed; `auto` sends nothing, for models that cannot think |
 | `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | The provider's key. Keep keys out of the repository. |
 | `AGENT_MAX_TOOL_ROUNDS`, `AGENT_MAX_VERIFY_RETRIES`, `AGENT_MAX_TOKENS`, `AGENT_MAX_COST_USD` | Limits per question |
 | `AGENT_PRICE_INPUT_PER_MTOK`, `AGENT_PRICE_OUTPUT_PER_MTOK` | Dollars per million tokens, for cost estimates and the dollar cap |
@@ -138,6 +143,8 @@ curl -N -X POST http://127.0.0.1:8000/api/agent/ask \
 
 The response is newline-delimited JSON: `start`, then `tool_call`, `tool_result`, `draft` and
 `verification` events, then `final` with the answer. Send `"stream": false` for the final result only.
+
+In the app, the **Multi-step Research Agent** panel sits below the Local Filing Q&A in the filing view. It shows each step as it runs, marks the answer as verified or not enough evidence, and its citation chips jump to the cited line when the source is the open filing.
 
 ### Tracing
 

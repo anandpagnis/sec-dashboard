@@ -95,4 +95,99 @@ export const askFiling = (question: string, filing: FilingDetail) =>
 export const autocomplete = (q: string) =>
   api.get<AutocompleteResult[]>(`/autocomplete?q=${encodeURIComponent(q)}`).then(r => r.data)
 
+// ---------------------------------------------------------------------------
+// Multi-step agent (POST /api/agent/ask, streamed as newline-delimited JSON)
+// ---------------------------------------------------------------------------
+
+export interface AgentCitation {
+  accession: string
+  section_or_tag: string
+  quote: string | null
+  value: number | null
+}
+
+export interface AgentClaim {
+  text: string
+  citations: AgentCitation[]
+}
+
+export interface AgentAnswer {
+  summary: string
+  claims: AgentClaim[]
+  enough_evidence: boolean
+}
+
+export interface ClaimFailure {
+  claim_index: number
+  claim_text: string
+  reasons: string[]
+}
+
+export interface VerificationReport {
+  passed: boolean
+  failures: ClaimFailure[]
+  citations_total: number
+  citations_valid: number
+  verified_claim_indexes: number[]
+}
+
+export interface AgentResult {
+  status: 'answered' | 'not_enough_evidence'
+  answer: AgentAnswer
+  verification: VerificationReport | null
+  first_draft_verification: VerificationReport | null
+  tool_rounds: number
+  verify_retries: number
+  input_tokens: number
+  output_tokens: number
+  estimated_cost_usd: number | null
+  stop_reason: string | null
+}
+
+export type AgentEvent =
+  | { type: 'start'; thread_id: string }
+  | { type: 'tool_call'; id: string; name: string; args: Record<string, unknown> }
+  | { type: 'tool_result'; id: string; name: string; ok: boolean; error: string | null; evidence_count: number; preview: string }
+  | { type: 'limit'; reason: string }
+  | { type: 'draft'; claims: number; parsed: boolean }
+  | { type: 'verification'; passed: boolean; citations_total: number; citations_valid: number; failures: ClaimFailure[]; retrying: boolean }
+  | { type: 'final'; result: AgentResult }
+  | { type: 'error'; message: string }
+
+/** Streams agent events as they arrive. Uses fetch because axios cannot read a streamed response body. */
+export async function askAgent(
+  question: string,
+  threadId: string | null,
+  onEvent: (event: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch('/api/agent/ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question, thread_id: threadId, stream: true }),
+    signal,
+  })
+  if (!response.ok || !response.body) {
+    let detail = `Request failed (${response.status})`
+    try { detail = (await response.json()).detail || detail } catch { /* not JSON */ }
+    throw new Error(detail)
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let newline = buffer.indexOf('\n')
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline).trim()
+      buffer = buffer.slice(newline + 1)
+      if (line) onEvent(JSON.parse(line) as AgentEvent)
+      newline = buffer.indexOf('\n')
+    }
+  }
+  if (buffer.trim()) onEvent(JSON.parse(buffer) as AgentEvent)
+}
+
 export default api

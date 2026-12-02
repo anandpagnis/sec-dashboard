@@ -69,6 +69,20 @@ async def get_agent_service() -> AgentService:
     return _service
 
 
+def _explain(exc: Exception) -> str:
+    """Turn a failure to reach the model into a message that says what to do."""
+    import httpx
+
+    if isinstance(exc, (httpx.ConnectError, ConnectionError)):
+        provider = os.getenv("AGENT_PROVIDER", "ollama")
+        model = os.getenv("AGENT_MODEL") or ("qwen3:8b" if provider == "ollama" else "the configured model")
+        if provider == "ollama":
+            return (f"Could not reach Ollama ({exc}). Start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` "
+                    f"and download the model with `ollama pull {model}`.")
+        return f"Could not reach the {provider} model {model} ({exc}). Check the network connection and API key."
+    return str(exc)
+
+
 @router.post("/agent/ask")
 async def agent_ask(payload: AgentAskRequest, service: AgentService = Depends(get_agent_service)):
     question = payload.question.strip()
@@ -86,6 +100,6 @@ async def agent_ask(payload: AgentAskRequest, service: AgentService = Depends(ge
             async for event in service.stream(question, thread_id):
                 yield to_ndjson(event)
         except Exception as exc:  # report failures in-band; the HTTP status is already sent
-            yield to_ndjson({"type": "error", "message": str(exc)})
+            yield to_ndjson({"type": "error", "message": _explain(exc)})
 
     return StreamingResponse(events(), media_type="application/x-ndjson")

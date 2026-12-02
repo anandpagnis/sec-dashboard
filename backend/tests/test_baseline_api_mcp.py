@@ -115,3 +115,22 @@ def test_app_shutdown_closes_sqlite_memory(monkeypatch, tmp_path):
         assert type(service.graph.checkpointer).__name__ == "AsyncSqliteSaver"
         assert agent_routes._sqlite_conn is not None
     assert agent_routes._sqlite_conn is None and agent_routes._service is None
+
+
+def test_unreachable_model_error_says_what_to_do(store, rag, monkeypatch):
+    import httpx
+
+    class Unreachable(ScriptedChatModel):
+        def _generate(self, *args, **kwargs):
+            raise httpx.ConnectError("All connection attempts failed")
+
+    monkeypatch.setenv("AGENT_PROVIDER", "ollama")
+    monkeypatch.delenv("AGENT_MODEL", raising=False)
+    service = AgentService(Unreachable(replies=[]), store, rag=rag)
+    app.dependency_overrides[get_agent_service] = lambda: service
+    try:
+        events = [json.loads(line) for line in TestClient(app).post("/api/agent/ask", json={"question": "Revenue?"}).text.splitlines()]
+    finally:
+        app.dependency_overrides.clear()
+    assert events[-1]["type"] == "error"
+    assert "ollama serve" in events[-1]["message"] and "ollama pull qwen3:8b" in events[-1]["message"]
