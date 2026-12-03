@@ -8,7 +8,9 @@ never in the model.
 
 import hashlib
 import json
+import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 from difflib import SequenceMatcher
@@ -34,6 +36,7 @@ from .schemas import (
     RatioResult,
     RiskFactorDiff,
     RiskHeading,
+    RiskRewording,
     SearchResult,
     StatementResult,
 )
@@ -52,6 +55,35 @@ STATEMENT_ALIASES = {
     "balance": "balance", "balance sheet": "balance", "financial position": "balance",
     "cash flow": "cash_flow", "cash_flow": "cash_flow", "cash flows": "cash_flow", "cash flow statement": "cash_flow",
 }
+
+# A table is a given statement when its row labels include one phrase from every group. Titles alone
+# mislead: segment tables are titled "results of operations", and HTML breaks words ("INC OME STATEMENTS").
+STATEMENT_ROWS = {
+    "income": [("revenue", "net sales"), ("net income", "net earnings", "net loss"),
+               ("operating income", "income before", "cost of revenue", "cost of sales", "gross margin", "gross profit")],
+    "balance": [("total assets",), ("total liabilities", "total current liabilities"),
+                ("stockholders' equity", "shareholders' equity", "total equity")],
+    "cash_flow": [("operating activities", "operations"), ("investing",), ("financing",)],
+}
+
+
+def statement_score(table, kind: str) -> float:
+    """How likely a parsed table is the full income, balance or cash flow statement; 0 means it is not."""
+    labels = " | ".join(row[0].lower().replace("’", "'") for row in table.rows if row)
+    if not all(any(phrase in labels for phrase in group) for group in STATEMENT_ROWS[kind]):
+        return 0.0
+    title = re.sub(r"\s+", "", f"{table.raw_title or ''} {table.title}".lower())
+    score = 1.0 + min(len(table.rows), 60) / 60
+    if "statement" in title or "balancesheet" in title:
+        score += 1.0
+    if "consolidated" in title:
+        score += 0.5
+    if "segment" in title or "segment" in labels or "quarter" in title:
+        score -= 1.5
+    if kind == "income" and "per share" in labels:
+        score += 0.5
+    return max(score, 0.01)
+
 
 # Friendly names for common XBRL tags. Companies switch tags over the years, so each
 # alias tries its tags in order and uses the first one that has a value for the year.
@@ -79,7 +111,11 @@ XBRL_ALIASES: dict[str, list[str]] = {
     "eps_diluted": ["EarningsPerShareDiluted"],
 }
 TAXONOMIES = ("us-gaap", "ifrs-full", "dei")
-RISK_MATCH_THRESHOLD = 0.85
+# Calibrated on real 10-K risk sections (Apple, Microsoft, NVIDIA, fiscal 2024 against 2026).
+HEADING_SEQUENCE_MATCH = 0.85   # nearly the same heading text
+HEADING_OVERLAP_MATCH = 0.6     # same topic words in the heading
+PARAGRAPH_MATCH = 0.3           # TF-IDF cosine of the paragraphs; unrelated pairs scored at most 0.21
+UNCHANGED = 0.9                 # heading sequence similarity at or above this counts as unchanged
 
 
 class ToolInputError(ValueError):
@@ -104,46 +140,113 @@ def _company_label(filing: FilingDetail, fallback: str) -> str:
 # Risk factor headings
 # ---------------------------------------------------------------------------
 
-def extract_risk_headings(text: str) -> list[tuple[str, int]]:
-    """Find risk factor headings in a parsed Item 1A section.
+# Sentences that open with a connective continue an argument; real risk headings stand alone.
+_CONNECTIVES = (
+    "such ", "therefore", "although", "additionally", "however", "further", "furthermore", "moreover", "also ",
+    "these ", "this ", "those ", "some ", "for ", "in ", "over ", "when ", "while ", "accordingly", "consequently",
+    "similarly", "specifically", "finally", "thus", "despite", "even ", "as a result",
+)
+# Words that carry no topic in risk language ("could materially adversely affect the Company's business").
+_RISK_STOPWORDS = set("""
+a an and or of to in on for with by be is are as at from that which this these such other including has have been
+will would not any its it our we us the company companys could may can might adversely adverse affect affects affected
+material materially impact impacts impacted results operations financial condition business significant significantly
+negatively harm also more than their there they if
+""".split())
 
-    In 10-K filings each risk factor starts with a one-sentence heading on its own line,
-    followed by a longer paragraph. A line counts as a heading when it is 40 to 400
-    characters, is not several sentences, and the next non-empty line is a much longer
-    paragraph. Returns (heading, line number) with 1-based line numbers, matching the
-    line numbers used in retrieval locators.
+
+def _risk_blocks(text: str) -> list[tuple[str, int, str]]:
+    """(heading, 1-based line number, the paragraph under it) for each risk factor heading.
+
+    In 10-K filings each risk factor starts with a one-sentence heading on its own line, followed
+    by a longer paragraph. A line counts as a heading when it is 40 to 400 characters, starts with a
+    capital letter, is not several sentences, does not open with a connective ("Such", "Therefore",
+    "In addition"...), and the next non-empty line is a much longer paragraph. Line numbers match the
+    ones used in retrieval locators.
     """
     lines = (text or "").split("\n")
-    headings = []
+    blocks = []
     for i, line in enumerate(lines):
         s = line.strip()
-        if not 40 <= len(s) <= 400 or re.match(r"item\s+1a", s, re.I) or s.count(". ") > 1:
+        if not 40 <= len(s) <= 400 or not s[0].isupper() or s.count(". ") > 1:
+            continue
+        if re.match(r"item\s+1a", s, re.I) or s.lower().startswith(_CONNECTIVES):
             continue
         j = i + 1
         while j < len(lines) and not lines[j].strip():
             j += 1
-        if j >= len(lines):
-            continue
-        if len(lines[j].strip()) >= max(300, 1.5 * len(s)):
-            headings.append((s, i + 1))
-    return headings
+        if j < len(lines) and len(lines[j].strip()) >= max(300, 1.5 * len(s)):
+            blocks.append((s, i + 1, lines[j].strip()))
+    return blocks
+
+
+def extract_risk_headings(text: str) -> list[tuple[str, int]]:
+    """(heading, 1-based line number) for each risk factor heading. See _risk_blocks."""
+    return [(heading, line) for heading, line, _ in _risk_blocks(text)]
+
+
+def _words(text: str) -> list[str]:
+    text = text.lower().replace("’", "'").replace("'s", "")
+    return [w for w in re.findall(r"[a-z0-9]+", text) if w not in _RISK_STOPWORDS]
 
 
 def _norm_heading(s: str) -> str:
-    s = s.lower().replace("’", "'")
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]", " ", s)).strip()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", s.lower().replace("’", "'"))).strip()
 
 
-def _best_match(target: str, pool: list[str]) -> float:
-    best = 0.0
-    for candidate in pool:
-        matcher = SequenceMatcher(None, target, candidate)
-        if matcher.real_quick_ratio() < RISK_MATCH_THRESHOLD or matcher.quick_ratio() < RISK_MATCH_THRESHOLD:
-            continue
-        best = max(best, matcher.ratio())
-        if best == 1.0:
-            break
-    return best
+def _heading_similarity(a: str, b: str) -> tuple[float, float]:
+    """(character sequence similarity, topic-word overlap score) of two headings."""
+    seq = SequenceMatcher(None, _norm_heading(a), _norm_heading(b)).ratio()
+    wa, wb = set(_words(a)), set(_words(b))
+    if min(len(wa), len(wb)) < 3:
+        return seq, 0.0
+    shared = len(wa & wb)
+    containment = shared / min(len(wa), len(wb))
+    jaccard = shared / len(wa | wb)
+    return seq, (0.5 * containment + 0.5 * jaccard) if containment >= 0.6 else 0.0
+
+
+def _tfidf_similarity(old_bodies: list[str], new_bodies: list[str], max_words: int = 120) -> list[list[float]]:
+    """Cosine similarity of TF-IDF vectors for every (old, new) paragraph pair.
+
+    Inverse document frequency is computed over all paragraphs of both years, so wording that
+    appears under most risks (legal boilerplate) gets no weight and only topic words count.
+    """
+    docs = [Counter(_words(b)[:max_words]) for b in old_bodies + new_bodies]
+    n = len(docs)
+    df = Counter(w for d in docs for w in d)
+    vectors = []
+    for d in docs:
+        v = {w: c * math.log(n / df[w]) for w, c in d.items() if df[w] < n}
+        length = math.sqrt(sum(x * x for x in v.values())) or 1.0
+        vectors.append({w: x / length for w, x in v.items()})
+    k = len(old_bodies)
+    return [
+        [sum(x * vectors[k + j].get(w, 0.0) for w, x in vectors[i].items()) for j in range(len(new_bodies))]
+        for i in range(k)
+    ]
+
+
+def match_risks(old: list[tuple[str, int, str]], new: list[tuple[str, int, str]]) -> list[tuple[int, int, float, float]]:
+    """One-to-one matches between two years' risk factors: (old index, new index, heading similarity,
+    paragraph similarity). Two risks match when their headings are worded alike or the paragraphs under
+    them are alike; the strongest pairs are taken first and each risk is used once."""
+    paragraph = _tfidf_similarity([b for _, _, b in old], [b for _, _, b in new])
+    candidates = []
+    for i, (ha, _, _) in enumerate(old):
+        for j, (hb, _, _) in enumerate(new):
+            seq, overlap = _heading_similarity(ha, hb)
+            heading = max(seq, overlap)
+            alike = seq >= HEADING_SEQUENCE_MATCH or overlap >= HEADING_OVERLAP_MATCH or paragraph[i][j] >= PARAGRAPH_MATCH
+            if alike:
+                candidates.append((max(heading, paragraph[i][j]), i, j, seq, paragraph[i][j]))
+    used_old, used_new, matches = set(), set(), []
+    for _, i, j, seq, para in sorted(candidates, reverse=True):
+        if i not in used_old and j not in used_new:
+            used_old.add(i)
+            used_new.add(j)
+            matches.append((i, j, seq, para))
+    return matches
 
 
 # ---------------------------------------------------------------------------
@@ -201,15 +304,17 @@ class FilingToolkit:
         if kind is None:
             raise ToolInputError(f"Unknown statement '{statement}'. Use 'income', 'balance' or 'cash_flow'.")
         filing = await self._filing(company, fiscal_year)
-        title = STATEMENT_TITLES[kind]
-        tables = [(ix, t) for ix, t in enumerate(filing.financial_tables) if t.title == title]
-        if not tables:
+        scored = [(statement_score(t, kind), ix, t) for ix, t in enumerate(filing.financial_tables)]
+        scored = [item for item in scored if item[0] > 0]
+        if not scored:  # fall back to the parser's title for the table
+            scored = [(0.01, ix, t) for ix, t in enumerate(filing.financial_tables) if t.title == STATEMENT_TITLES[kind]]
+        if not scored:
             titles = sorted({t.title for t in filing.financial_tables})
             raise ToolInputError(
-                f"No table titled '{title}' in {company.upper()} fiscal {fiscal_year_of(filing)}. "
+                f"No {STATEMENT_TITLES[kind].lower()} table found in {company.upper()} fiscal {fiscal_year_of(filing)}. "
                 f"Available tables: {', '.join(titles) or 'none'}. Try search_filing or get_xbrl_metric."
             )
-        ix, table = max(tables, key=lambda item: len(item[1].rows))
+        _, ix, table = max(scored, key=lambda item: (item[0], -item[1]))
         locator = table.citation_id or f"financial_tables:T{ix + 1}"
         line_items = [
             LineItem(label=row[0], cells=row[1:], values=[parse_cell(c) for c in row[1:]])
@@ -387,30 +492,37 @@ class FilingToolkit:
     async def compare_risk_factors(self, company: str, from_year: int, to_year: int) -> ToolOutput:
         old = await self._filing(company, from_year)
         new = await self._filing(company, to_year)
-        old_heads = extract_risk_headings(old.risk_factors)
-        new_heads = extract_risk_headings(new.risk_factors)
-        if not old_heads or not new_heads:
+        old_blocks, new_blocks = _risk_blocks(old.risk_factors), _risk_blocks(new.risk_factors)
+        if not old_blocks or not new_blocks:
             raise ToolInputError(
                 "Could not find risk factor headings in one of the filings. Use search_filing with section 'risk_factors' instead."
             )
-        old_norm = [_norm_heading(h) for h, _ in old_heads]
-        new_norm = [_norm_heading(h) for h, _ in new_heads]
 
-        def heading(h: str, line: int, filing: FilingDetail, year: int) -> RiskHeading:
-            return RiskHeading(heading=h, fiscal_year=year, accession=filing.accession_number, locator=f"risk_factors:L{line}-L{line}")
+        def heading(block: tuple[str, int, str], filing: FilingDetail, year: int) -> RiskHeading:
+            text, line, _ = block
+            return RiskHeading(heading=text, fiscal_year=year, accession=filing.accession_number, locator=f"risk_factors:L{line}-L{line}")
 
-        added = [heading(h, line, new, to_year) for (h, line), n in zip(new_heads, new_norm) if _best_match(n, old_norm) < RISK_MATCH_THRESHOLD]
-        removed = [heading(h, line, old, from_year) for (h, line), n in zip(old_heads, old_norm) if _best_match(n, new_norm) < RISK_MATCH_THRESHOLD]
+        matches = match_risks(old_blocks, new_blocks)
+        matched_old, matched_new = {i for i, *_ in matches}, {j for _, j, *_ in matches}
+        reworded = [
+            RiskRewording(
+                before=heading(old_blocks[i], old, from_year), after=heading(new_blocks[j], new, to_year),
+                heading_similarity=round(seq, 2), paragraph_similarity=round(para, 2),
+            )
+            for i, j, seq, para in matches if seq < UNCHANGED
+        ]
+        added = [heading(b, new, to_year) for j, b in enumerate(new_blocks) if j not in matched_new]
+        removed = [heading(b, old, from_year) for i, b in enumerate(old_blocks) if i not in matched_old]
         label = _company_label(new, company)
         result = RiskFactorDiff(
             company=label, from_year=from_year, to_year=to_year,
             from_accession=old.accession_number, to_accession=new.accession_number,
-            added=added, removed=removed, unchanged_count=len(new_heads) - len(added),
-            match_threshold=RISK_MATCH_THRESHOLD,
+            added=added, removed=removed, reworded=reworded, unchanged_count=len(matches) - len(reworded),
         )
+        shown = added + removed + [h for r in reworded for h in (r.before, r.after)]
         evidence = [
             Evidence(accession=h.accession, locator=h.locator, kind="risk_heading", company=label,
                      fiscal_year=h.fiscal_year, text=h.heading, values=source_values(h.heading))
-            for h in added + removed
+            for h in shown
         ]
         return ToolOutput(result, evidence)

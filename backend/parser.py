@@ -289,6 +289,8 @@ class FilingParser:
         text = cls.clean_html(html)
         item = r'(?:^|\n)\s*item\s+{}\s*[\.\-:]*\s*(?=\n|[A-Z])'
 
+        # Title phrases only count at the start of a line. Unanchored, they matched cross-references such as
+        # 'see Item 7, "Management's Discussion and Analysis..."' near the top of the filing.
         sections = {
             "business": cls.find_section(
                 text,
@@ -302,25 +304,25 @@ class FilingParser:
                 [item.format(r'1A'), r'(?:^|\n)\s*risk factors\s*(?:\n|$)'],
                 [item.format(r'1B'), item.format(r'1C'), item.format(r'2'), r'(?:^|\n)\s*unresolved staff comments\s*(?:\n|$)'],
                 min_content_length=500,
-                max_chars=80000
+                max_chars=200000  # long enough for complete risk factor sections, so year-to-year comparisons see every risk
             ),
             "mda": cls.find_section(
                 text,
-                [item.format(r'7(?!\s*A)'), r"management['’]s discussion and analysis"],
+                [item.format(r'7(?!\s*A)'), r"(?:^|\n)\s*management['’]s discussion and analysis[^\n.”\"]{0,80}(?=\n)"],
                 [item.format(r'7A'), item.format(r'8')],
                 min_content_length=500,
                 max_chars=80000
             ),
             "quantitative": cls.find_section(
                 text,
-                [item.format(r'7A'), r'quantitative and qualitative disclosures about market risk'],
+                [item.format(r'7A'), r'(?:^|\n)\s*quantitative and qualitative disclosures about market risk\s*(?=\n)'],
                 [item.format(r'8'), r'(?:^|\n)\s*financial statements'],
                 min_content_length=200,
                 max_chars=30000
             ),
             "financials": cls.find_section(
                 text,
-                [item.format(r'8'), r'financial statements and supplementary data'],
+                [item.format(r'8'), r'(?:^|\n)\s*financial statements and supplementary data\s*(?=\n)'],
                 [item.format(r'9'), item.format(r'9A')],
                 min_content_length=500,
                 max_chars=80000

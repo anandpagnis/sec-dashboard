@@ -87,7 +87,8 @@ async def test_runner_graph_configuration_scores_an_answer(store, rag, monkeypat
     assert row["citations_first_draft"] == {"total": 1, "valid": 1}
 
 
-def test_question_file_is_well_formed():
-    for q in run_eval.load_questions(QUESTIONS, "all"):
+@pytest.mark.parametrize("path", [QUESTIONS, QUESTIONS.with_name("real_smoke.jsonl")])
+def test_question_file_is_well_formed(path):
+    for q in run_eval.load_questions(path, "all"):
         assert q["kind"] in {"simple", "multi_step", "trick"} and q["split"] in {"dev", "heldout"}
         assert q.get("expected") or q.get("expect_decline")

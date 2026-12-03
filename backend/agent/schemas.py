@@ -132,6 +132,13 @@ class RiskHeading(BaseModel):
     locator: str
 
 
+class RiskRewording(BaseModel):
+    before: RiskHeading
+    after: RiskHeading
+    heading_similarity: float
+    paragraph_similarity: float
+
+
 class RiskFactorDiff(BaseModel):
     company: str
     from_year: int
@@ -140,11 +147,12 @@ class RiskFactorDiff(BaseModel):
     to_accession: str
     added: list[RiskHeading]
     removed: list[RiskHeading]
+    reworded: list[RiskRewording] = Field(default_factory=list)
     unchanged_count: int
-    match_threshold: float
     method: str = (
-        "Risk factor headings are matched by text similarity. A heading with no match at or above "
-        "the threshold in the other year is reported as added or removed."
+        "Risk factors are matched one to one across the two years when their headings are worded alike, or when "
+        "the paragraphs under them are alike (TF-IDF cosine, which ignores wording repeated across most risks). "
+        "Matched risks with edited headings are listed as reworded; unmatched ones as added or removed."
     )
 
 

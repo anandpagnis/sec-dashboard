@@ -192,6 +192,9 @@ python -m evals.report evals/results/rag.json evals/results/baseline.json evals/
 python -m evals.check_regression evals/results/graph.json evals/baselines/graph.json --margin 0.05
 ```
 
+`evals/questions/real_smoke.jsonl` has 9 labeled questions on Apple, Microsoft and NVIDIA (simple, multi-step
+and trick questions); the numeric answers come from the companies' XBRL data. Run it with
+`python -m evals.run_eval --config graph --store sec --questions evals/questions/real_smoke.jsonl --split all`.
 `evals/questions/multi_step_template.jsonl` shows the question format with real tickers; the expected
 answers are left empty to be labeled by hand. The question format and metrics are described in
 `evals/metrics.py`. Design choices are recorded in `docs/decisions/`.
