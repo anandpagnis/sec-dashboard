@@ -2,6 +2,10 @@
 
 Status: proposed. Confirm or reverse once the evaluation table below has real numbers.
 
+Update: a third design, plan then execute in parallel then write (`agent/planner.py`), is now the app's
+default for small local models: 2 to 3 model calls per question instead of 4 to 8. The open tool loop
+below remains as "deep" mode.
+
 ## Context
 
 Single-pass RAG (`/api/ask`) answers from one filing in one retrieval pass. It does poorly on
@@ -52,7 +56,8 @@ Ollama model or note the difference next to the numbers.
 | --- | --- | --- | --- | --- | --- |
 | Today's RAG | TBD | TBD | n/a | TBD | TBD |
 | create_agent baseline | TBD | TBD | TBD | TBD | TBD |
-| Custom graph | TBD | TBD | TBD | TBD | TBD |
+| Custom graph (deep mode) | TBD | TBD | TBD | TBD | TBD |
+| Plan, execute, write (default) | TBD | TBD | TBD | TBD | TBD |
 
 Citation validity is measured on the first draft. The custom graph only shows claims that passed
 verification, so its shown answers are valid by construction; the first-draft rate and the

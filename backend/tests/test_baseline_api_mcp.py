@@ -87,7 +87,7 @@ def test_agent_endpoint_rejects_blank_question(store, rag):
 async def test_mcp_server_lists_read_only_tools(toolkit):
     mcp_server.set_toolkit(toolkit)
     tools = await mcp_server.mcp.list_tools()
-    assert tuple(t.name for t in tools) == TOOL_NAMES
+    assert tuple(t.name for t in tools) == TOOL_NAMES + ("query_financial_database",)
     assert all(t.annotations.readOnlyHint for t in tools)
     ratio = next(t for t in tools if t.name == "compute_ratio")
     assert "numerator" in ratio.inputSchema["properties"]

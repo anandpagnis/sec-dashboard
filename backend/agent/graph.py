@@ -14,7 +14,8 @@ turns through the checkpointer, so follow-up questions see earlier tool results.
 from typing import Annotated, Optional, TypedDict
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage, trim_messages
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
@@ -34,6 +35,7 @@ class AgentState(TypedDict, total=False):
     steps: int
     verify_failures: int
     retries: int
+    model_calls: int
     input_tokens: int
     output_tokens: int
     draft: Optional[dict]
@@ -63,6 +65,17 @@ def _unanswered_tool_calls(messages: list[AnyMessage], reason: Optional[str]) ->
                 if call["id"] not in answered
             ]
     return []
+
+
+def fit_history(messages: list[AnyMessage], max_tokens: Optional[int]) -> list[AnyMessage]:
+    """The most recent turns that fit the context window. The citation check still sees every message."""
+    if not max_tokens:
+        return list(messages)
+    trimmed = trim_messages(
+        messages, max_tokens=max_tokens, token_counter=count_tokens_approximately, strategy="last",
+        start_on="human", end_on=("human", "tool", "ai"), allow_partial=False,
+    )
+    return trimmed or list(messages[-1:])
 
 
 def _final_message(messages: list[AnyMessage], text: str) -> list[AIMessage]:
@@ -96,8 +109,10 @@ def build_graph(
         return failures <= limits.max_verify_retries and stop_reason not in BUDGET_STOPS
 
     def tokens(state: AgentState, message) -> dict:
+        """Token totals and the model call count, after one model call."""
         i, o = _usage(message)
-        return {"input_tokens": state.get("input_tokens", 0) + i, "output_tokens": state.get("output_tokens", 0) + o}
+        return {"input_tokens": state.get("input_tokens", 0) + i, "output_tokens": state.get("output_tokens", 0) + o,
+                "model_calls": state.get("model_calls", 0) + 1}
 
     def result_of(state: AgentState, status: str, answer: AgentAnswer, report: Optional[VerificationReport]) -> dict:
         i, o = state.get("input_tokens", 0), state.get("output_tokens", 0)
@@ -113,13 +128,15 @@ def build_graph(
             output_tokens=o,
             estimated_cost_usd=limits.cost(i, o),
             stop_reason=state.get("stop_reason"),
+            model_calls=state.get("model_calls", 0),
+            mode="deep",
         ).model_dump(mode="json")
 
     # -- nodes ------------------------------------------------------------
 
     async def start(state: AgentState) -> dict:
         return {
-            "steps": 0, "verify_failures": 0, "retries": 0, "input_tokens": 0, "output_tokens": 0,
+            "steps": 0, "verify_failures": 0, "retries": 0, "model_calls": 0, "input_tokens": 0, "output_tokens": 0,
             "draft": None, "report": None, "first_report": None, "stop_reason": None, "result": None,
         }
 
@@ -127,7 +144,8 @@ def build_graph(
         stop = budget_stop(state)
         if stop:
             return {"stop_reason": stop}
-        response = await tool_model.ainvoke([SystemMessage(SYSTEM_PROMPT), *state["messages"]], config)
+        history = fit_history(state["messages"], limits.max_history_tokens)
+        response = await tool_model.ainvoke([SystemMessage(SYSTEM_PROMPT), *history], config)
         update = {"messages": [response], **tokens(state, response)}
         if response.tool_calls:
             if state.get("steps", 0) >= limits.max_tool_rounds or state.get("stop_reason"):
@@ -144,7 +162,8 @@ def build_graph(
 
     async def draft(state: AgentState, config: RunnableConfig) -> dict:
         patch = _unanswered_tool_calls(state["messages"], state.get("stop_reason"))
-        prompt = [SystemMessage(SYSTEM_PROMPT), *state["messages"], *patch, HumanMessage(DRAFT_INSTRUCTION)]
+        history = fit_history([*state["messages"], *patch], limits.max_history_tokens)
+        prompt = [SystemMessage(SYSTEM_PROMPT), *history, HumanMessage(DRAFT_INSTRUCTION)]
         out = await structured_model.ainvoke(prompt, config)
         parsed = out.get("parsed") if isinstance(out, dict) else out
         raw = out.get("raw") if isinstance(out, dict) else None

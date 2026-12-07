@@ -202,3 +202,14 @@ async def test_stream_emits_steps_then_final(store, rag, margin_locator):
     assert types == ["tool_call", "tool_call", "tool_result", "tool_result", "draft", "verification", "final"]
     assert all(e["ok"] and e["evidence_count"] > 0 for e in events if e["type"] == "tool_result")
     assert events[-1]["result"]["status"] == "answered"
+
+
+def test_fit_history_keeps_recent_turns_within_budget():
+    from agent.graph import fit_history
+
+    long = "word " * 2000
+    messages = [HumanMessage("first question " + long), AIMessage("first answer " + long),
+                HumanMessage("second question"), AIMessage("second answer")]
+    kept = fit_history(messages, max_tokens=500)
+    assert [m.content for m in kept] == ["second question", "second answer"]
+    assert fit_history(messages, None) == messages

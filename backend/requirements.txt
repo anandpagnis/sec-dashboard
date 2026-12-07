@@ -16,8 +16,5 @@ langgraph-checkpoint-sqlite==3.1.3
 aiosqlite==0.22.1
 langsmith==0.16.3
 mcp==1.12.4
-# Chat model providers: install the ones you use.
+# Local models through Ollama. Hosted providers are optional: requirements-hosted.txt.
 langchain-ollama==1.2.0
-langchain-groq==1.2.1
-langchain-openai==1.8.5
-langchain-anthropic==1.7.13

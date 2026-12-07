@@ -1,17 +1,17 @@
 """Run one configuration over a question file and write per-question rows plus a summary.
 
 Examples, from backend/:
+    python -m evals.run_eval --config planner --store sec --questions evals/questions/real_smoke.jsonl --split all
     python -m evals.run_eval --config graph --store fixtures --questions evals/questions/fixture_questions.jsonl
-    python -m evals.run_eval --config baseline --store sec --questions evals/questions/multi_step.jsonl --split dev
-    python -m evals.run_eval --config rag --store sec --questions evals/questions/multi_step.jsonl --split dev
+    python -m evals.run_eval --config rag --store sec --questions evals/questions/real_smoke.jsonl --split all
 
 Configurations:
-    rag       today's single-pass RAG (/api/ask). It answers from one filing (the question's rag_filing)
-              and always uses the Ollama model in LOCAL_LLM_MODEL.
+    rag       today's single-pass RAG (/api/ask). It answers from one filing (the question's rag_filing).
     baseline  LangChain create_agent with the same tools, no verify loop.
-    graph     the custom LangGraph agent with the verify step.
-The agent configurations use AGENT_PROVIDER and AGENT_MODEL. For a fair comparison, run all three
-with the same underlying model.
+    graph     the open tool loop with the citation check ("deep" mode).
+    planner   plan, execute in parallel, write, check ("plan" mode, the app's default).
+All configurations use the same chat model by default (see agent/llm.py), so the comparison is fair.
+The "sec" store keeps filings and figures in the SQLite database, so repeat runs are fast.
 """
 
 import argparse
@@ -24,18 +24,17 @@ from typing import Any, Optional
 
 from langgraph.checkpoint.memory import InMemorySaver
 
-from rag import FilingRAG
-from sec_client import SECClient
-
 from agent.baseline import build_baseline_agent, run_baseline
 from agent.llm import AgentConfig, chat_model_from_env
 from agent.retriever import FilingRetriever
 from agent.schemas import AgentResult, VerificationReport
 from agent.service import AgentService
-from agent.store import FilingStore, FixtureFilingStore, SECFilingStore
+from agent.store import FilingStore, FixtureFilingStore, SECFilingStore, SQLiteFilingStore
 from agent.toolkit import FilingToolkit
 from agent.tools import build_tools
 from agent.verify import normalize_text
+from rag import FilingRAG
+from sec_client import SECClient
 
 from .metrics import score, summarize
 
@@ -72,10 +71,11 @@ async def retrieval_hit(check: dict, question: str, store: FilingStore, rag: Fil
 class Runner:
     def __init__(self, config: str, store: FilingStore, rag: FilingRAG, limits: AgentConfig):
         self.config, self.store, self.rag, self.limits = config, store, rag, limits
-        if config in ("graph", "baseline"):
+        if config in ("graph", "planner", "baseline"):
             model = chat_model_from_env()
-            if config == "graph":
-                self.service = AgentService(model, store, InMemorySaver(), limits, rag)
+            if config in ("graph", "planner"):
+                self.service = AgentService(model, store, InMemorySaver(), limits, rag,
+                                            default_mode="plan" if config == "planner" else "deep")
             else:
                 self.agent = build_baseline_agent(model, build_tools(FilingToolkit(store, rag)), InMemorySaver())
 
@@ -91,7 +91,7 @@ class Runner:
                 row.update(declined=RAG_DECLINE in text.lower(), steps=1, answer=text, used_local_llm=answer.used_local_llm)
             else:
                 thread = f"eval-{q['id']}-{uuid.uuid4().hex[:6]}"
-                result = (await self.service.ask(q["question"], thread) if self.config == "graph"
+                result = (await self.service.ask(q["question"], thread) if self.config in ("graph", "planner")
                           else await run_baseline(self.agent, q["question"], thread, self.limits))
                 text = answer_text(result)
                 row.update(
@@ -100,7 +100,7 @@ class Runner:
                     citations_shown=citation_counts(result.verification) if self.config == "baseline" else shown_counts(result),
                     verified=result.verification.passed if result.verification else None,
                     tokens=result.input_tokens + result.output_tokens, cost_usd=result.estimated_cost_usd,
-                    stop_reason=result.stop_reason,
+                    stop_reason=result.stop_reason, model_calls=result.model_calls,
                 )
             row.update(score(q, text, row["declined"]))
         except Exception as exc:  # keep going; errors are counted in the summary
@@ -112,7 +112,10 @@ class Runner:
 
 
 async def main(args: argparse.Namespace) -> None:
-    store: FilingStore = FixtureFilingStore(args.fixtures) if args.store == "fixtures" else SECFilingStore()
+    from db import Database
+
+    store: FilingStore = (FixtureFilingStore(args.fixtures) if args.store == "fixtures"
+                          else SQLiteFilingStore(SECFilingStore(), Database()))
     runner = Runner(args.config, store, FilingRAG(SECClient()), AgentConfig.from_env())
     questions = load_questions(args.questions, args.split)
     rows = []
@@ -132,7 +135,7 @@ async def main(args: argparse.Namespace) -> None:
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", choices=["rag", "baseline", "graph"], required=True)
+    parser.add_argument("--config", choices=["rag", "baseline", "graph", "planner"], required=True)
     parser.add_argument("--questions", type=Path, required=True)
     parser.add_argument("--split", default="dev", help="dev, heldout or all")
     parser.add_argument("--store", choices=["fixtures", "sec"], default="sec")

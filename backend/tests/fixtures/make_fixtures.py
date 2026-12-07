@@ -84,6 +84,7 @@ COMPANIES = {
     },
     "GLBX": {
         "name": "Globex Industrial Corp.",
+        "industry": "Construction, Mining and Materials Handling Machinery",
         "cik": "9990002",
         "revenue_tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
         "period": lambda y: (f"{y - 1}-07-01", f"{y}-06-30"),
@@ -259,6 +260,27 @@ def company_facts(c: dict) -> dict:
     return {"cik": int(c["cik"]), "entityName": c["name"], "facts": {"us-gaap": facts}}
 
 
+def submissions(ticker: str, c: dict) -> dict:
+    """A small SEC submissions payload: company profile plus recent 10-K, 8-K and Form 4 filings."""
+    rows = []
+    for y in YEARS:
+        rows.append({"form": "10-K", "filingDate": c["filed"](y), "accessionNumber": c["accession"](y),
+                     "reportDate": c["period"](y)[1], "primaryDocument": f"{ticker.lower()}-{y}10k.htm", "items": ""})
+    cik = c["cik"].zfill(10)
+    events = [("2026-02-14", "2.02,9.01"), ("2026-01-20", "5.02"), ("2025-11-03", "1.01,2.03"), ("2025-10-30", "2.02,9.01")]
+    for n, (day, items) in enumerate(events, start=1):
+        rows.append({"form": "8-K", "filingDate": day, "accessionNumber": f"{cik}-{day[2:4]}-0001{n:02d}",
+                     "reportDate": day, "primaryDocument": f"ex{n}.htm", "items": items})
+    for n, day in enumerate(["2026-03-02", "2026-02-25", "2025-12-15", "2025-08-01"], start=1):
+        rows.append({"form": "4", "filingDate": day, "accessionNumber": f"{cik}-{day[2:4]}-0002{n:02d}",
+                     "reportDate": day, "primaryDocument": f"xslF345X05/form4-{n}.xml", "items": ""})
+    rows.sort(key=lambda r: r["filingDate"], reverse=True)
+    recent = {key: [r[key] for r in rows] for key in rows[0]}
+    return {"cik": cik, "name": c["name"], "tickers": [ticker], "exchanges": ["Nasdaq"],
+            "sicDescription": c.get("industry", "Electronic Computers"), "fiscalYearEnd": c["period"](2025)[1][5:].replace("-", ""),
+            "filings": {"recent": recent}}
+
+
 def main() -> None:
     for ticker, c in COMPANIES.items():
         folder = OUT / ticker
@@ -266,6 +288,7 @@ def main() -> None:
         for year in YEARS:
             (folder / f"{year}.json").write_text(json.dumps(filing(ticker, c, year), indent=1))
         (folder / "companyfacts.json").write_text(json.dumps(company_facts(c), indent=1))
+        (folder / "submissions.json").write_text(json.dumps(submissions(ticker, c), indent=1))
     print(f"Wrote fixtures to {OUT}")
 
 

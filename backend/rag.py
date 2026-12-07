@@ -11,6 +11,8 @@ from typing import Any
 from models import FilingAnswer, FilingDetail
 from sec_client import SECClient
 
+from agent.llm import default_chat_model_name
+
 
 TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9&.\-]{1,}")
 
@@ -67,8 +69,10 @@ class Chunk:
 
 
 class FilingRAG:
-    def __init__(self, sec: SECClient):
+    def __init__(self, sec: SECClient, embedding_store: Any = None):
         self.sec = sec
+        # Optional persistent store (db.EmbeddingStore) so filings are embedded once, not on every question.
+        self.embedding_store = embedding_store
         self.embedding_cache: dict[str, list[float]] = {}
         self.retrieval_cache: dict[str, tuple[float, list[Chunk], dict[str, Any]]] = {}
         self.answer_cache: dict[str, FilingAnswer] = {}
@@ -86,7 +90,8 @@ class FilingRAG:
         selected, trace = await self.retrieve(question, filing, chunks, query_class)
         evidence = self._format_evidence(selected)
         sources = [self._source_label(c) for c in selected]
-        model = os.getenv("LOCAL_LLM_MODEL", "llama3.2")
+        # Same model as the agent by default, so Ollama only holds one chat model in memory.
+        model = os.getenv("LOCAL_LLM_MODEL") or default_chat_model_name()
 
         try:
             facts = await self._extract_facts(question, evidence, model)
@@ -289,8 +294,7 @@ class FilingRAG:
             q_vec = await self._embed(question, embed_model)
             if not q_vec:
                 raise ValueError("empty query embedding")
-            tasks = [self._embed(c.text[:3500], embed_model) for c in chunks]
-            vectors = await asyncio.gather(*tasks)
+            vectors = await self._embed_many([c.text[:3500] for c in chunks], embed_model)
             scored = [(c, self._cosine(q_vec, v)) for c, v in zip(chunks, vectors) if v]
             return sorted(scored, key=lambda x: x[1], reverse=True)[:limit]
         except Exception:
@@ -303,10 +307,27 @@ class FilingRAG:
             return sorted(scored, key=lambda x: x[1], reverse=True)[:limit]
 
     async def _embed(self, text: str, model: str) -> list[float]:
-        key = self._hash(f"{model}:{text[:3500]}")
-        if key not in self.embedding_cache:
-            self.embedding_cache[key] = await self.sec.embed_ollama(text[:3500], model)
-        return self.embedding_cache[key]
+        return (await self._embed_many([text], model))[0]
+
+    async def _embed_many(self, texts: list[str], model: str) -> list[list[float]]:
+        """Embeddings from memory, then the persistent store, then one batched Ollama call for the rest."""
+        keys = [self._hash(f"{model}:{t[:3500]}") for t in texts]
+        missing = [k for k in dict.fromkeys(keys) if k not in self.embedding_cache]
+        if missing and self.embedding_store is not None:
+            self.embedding_cache.update(self.embedding_store.get_many(missing))
+            missing = [k for k in missing if k not in self.embedding_cache]
+        if missing:
+            todo = {k: t[:3500] for k, t in zip(keys, texts) if k in set(missing)}
+            batch = getattr(self.sec, "embed_batch", None)
+            if batch is not None:
+                vectors = await batch(list(todo.values()), model)
+            else:
+                vectors = [await self.sec.embed_ollama(t, model) for t in todo.values()]
+            fresh = dict(zip(todo.keys(), vectors))
+            self.embedding_cache.update(fresh)
+            if self.embedding_store is not None:
+                self.embedding_store.put_many(model, fresh)
+        return [self.embedding_cache[k] for k in keys]
 
     def _rrf(self, bm25: list[tuple[Chunk, float]], dense: list[tuple[Chunk, float]], question: str) -> list[Chunk]:
         bm25_weight = 1.7 if any(term in question.lower() for term in FINANCIAL_TERMS) else 1.0

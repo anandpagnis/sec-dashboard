@@ -7,8 +7,8 @@ from agent.llm import AgentConfig
 from evals import check_regression, run_eval
 from evals.metrics import markdown_table, number_found, percentile, rubric_met, score, summarize
 
-from .fakes import ScriptedChatModel, calls, final_answer, say, tool_call
 from .conftest import ACME
+from .fakes import ScriptedChatModel, calls, final_answer, say, tool_call
 
 QUESTIONS = Path(__file__).resolve().parent.parent / "evals" / "questions" / "fixture_questions.jsonl"
 
@@ -92,3 +92,15 @@ def test_question_file_is_well_formed(path):
     for q in run_eval.load_questions(path, "all"):
         assert q["kind"] in {"simple", "multi_step", "trick"} and q["split"] in {"dev", "heldout"}
         assert q.get("expected") or q.get("expect_decline")
+
+
+async def test_runner_planner_configuration_records_model_calls(store, rag, monkeypatch):
+    revenue = {"accession": ACME[2025], "section_or_tag": "xbrl:us-gaap:Revenues:FY2025", "value": 12_400_000_000}
+    model = ScriptedChatModel(replies=[
+        calls(tool_call("ResearchPlan", steps=[{"action": "metric_trend", "company": "ACME", "metric": "revenue", "years": [2024, 2025]}])),
+        final_answer("Net sales were $12.4 billion.", [{"text": "Net sales were $12.4 billion in 2025.", "citations": [revenue]}]),
+    ])
+    monkeypatch.setattr(run_eval, "chat_model_from_env", lambda: model)
+    row = await run_eval.Runner("planner", store, rag, AgentConfig()).run(run_eval.load_questions(QUESTIONS, "dev")[0])
+    assert row["correct"] is True and row["model_calls"] == 2 and row["steps"] == 1
+    assert summarize([{**row, "kind": "simple"}])["mean_model_calls"] == 2

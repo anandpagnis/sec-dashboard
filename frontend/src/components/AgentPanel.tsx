@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { askAgent, AgentCitation, AgentEvent, AgentResult, ClaimFailure, FilingDetail } from '../services/api'
+import { askAgent, AgentCitation, AgentEvent, AgentMode, AgentResult, ClaimFailure, FilingDetail, PlanStep } from '../services/api'
 
 interface Props {
   filing: FilingDetail
@@ -20,8 +20,25 @@ const STOP_REASONS: Record<string, string> = {
   cost_limit: 'cost budget reached',
 }
 
+const ACTION_LABELS: Record<string, string> = {
+  metric_trend: 'Metric over years',
+  ratio_trend: 'Ratio over years',
+  risk_changes: 'Risk factor changes',
+  search: 'Search filing',
+  statement: 'Financial statement',
+  sql: 'Database query',
+}
+
+function describePlanStep(step: PlanStep): string {
+  const parts = [step.metric && step.denominator ? `${step.metric} / ${step.denominator}` : step.metric,
+    step.statement, step.query, step.years && step.years.length ? step.years.join(', ') : 'latest years']
+  return parts.filter(Boolean).join(' · ')
+}
+
 type Step =
   | { kind: 'tool'; id: string; name: string; args: Record<string, unknown>; ok?: boolean; error?: string | null; evidence?: number }
+  | { kind: 'plan'; index: number; action: string; company: string; detail: string; message?: string; ok?: boolean; error?: string | null; evidence?: number }
+  | { kind: 'ask'; question: string; options: string[]; answered?: string }
   | { kind: 'note'; text: string; tone: 'muted' | 'good' | 'bad' }
   | { kind: 'failures'; failures: ClaimFailure[]; retrying: boolean }
 
@@ -75,6 +92,7 @@ export default function AgentPanel({ filing }: Props) {
   const [turns, setTurns] = useState<Turn[]>([])
   const [threadId, setThreadId] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
+  const [mode, setMode] = useState<AgentMode>('plan')
   const abortRef = useRef<AbortController | null>(null)
 
   const year = filing.report_date ? Number(filing.report_date.slice(0, 4)) : new Date().getFullYear() - 1
@@ -92,6 +110,30 @@ export default function AgentPanel({ filing }: Props) {
     switch (event.type) {
       case 'start':
         setThreadId(event.thread_id)
+        break
+      case 'plan':
+        updateLast(turn => ({
+          ...turn,
+          steps: [...turn.steps, ...event.steps.map((s, index) => ({
+            kind: 'plan' as const, index, action: s.action, company: s.company.toUpperCase(), detail: describePlanStep(s),
+          }))],
+        }))
+        break
+      case 'progress':
+        updateLast(turn => ({
+          ...turn,
+          steps: turn.steps.map(step => step.kind === 'plan' && step.index === event.index ? { ...step, message: event.message } : step),
+        }))
+        break
+      case 'step_result':
+        updateLast(turn => ({
+          ...turn,
+          steps: turn.steps.map(step => step.kind === 'plan' && step.index === event.index
+            ? { ...step, ok: event.ok, error: event.error, evidence: event.evidence_count, company: event.company } : step),
+        }))
+        break
+      case 'needs_input':
+        updateLast(turn => ({ ...turn, steps: [...turn.steps, { kind: 'ask', question: event.question, options: event.options }] }))
         break
       case 'tool_call':
         updateLast(turn => ({ ...turn, steps: [...turn.steps, { kind: 'tool', id: event.id, name: event.name, args: event.args }] }))
@@ -122,9 +164,11 @@ export default function AgentPanel({ filing }: Props) {
             {
               kind: 'note',
               tone: event.passed ? 'good' : 'bad',
-              text: event.passed
-                ? `Check passed: ${event.citations_valid} of ${event.citations_total} citations confirmed against the sources.`
-                : `Check failed: ${event.citations_valid} of ${event.citations_total} citations confirmed.`,
+              text: event.check === 'support'
+                ? (event.passed ? 'Support check passed: the cited text supports each claim.' : 'Support check failed: some cited text does not support its claim.')
+                : event.passed
+                  ? `Check passed: ${event.citations_valid} of ${event.citations_total} citations confirmed against the sources.`
+                  : `Check failed: ${event.citations_valid} of ${event.citations_total} citations confirmed.`,
             },
             ...(event.passed ? [] : [{ kind: 'failures' as const, failures: event.failures, retrying: event.retrying }]),
           ],
@@ -139,16 +183,23 @@ export default function AgentPanel({ filing }: Props) {
     }
   }
 
-  const submit = async (q = question) => {
+  const submit = async (q = question, resume?: string) => {
     const trimmed = q.trim()
-    if (!trimmed || running) return
-    setQuestion('')
+    if ((!trimmed && resume === undefined) || running) return
     setRunning(true)
-    setTurns(prev => [...prev, { question: trimmed, steps: [], result: null, error: null }])
+    if (resume === undefined) {
+      setQuestion('')
+      setTurns(prev => [...prev, { question: trimmed, steps: [], result: null, error: null }])
+    } else {
+      updateLast(turn => ({
+        ...turn,
+        steps: turn.steps.map(step => step.kind === 'ask' && !step.answered ? { ...step, answered: resume } : step),
+      }))
+    }
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      await askAgent(trimmed, threadId, onEvent, controller.signal)
+      await askAgent(resume === undefined ? trimmed : null, threadId, onEvent, controller.signal, { mode, resume })
     } catch (e: any) {
       if (e?.name !== 'AbortError') updateLast(turn => ({ ...turn, error: e?.message || 'Could not reach the agent.' }))
     } finally {
@@ -180,6 +231,23 @@ export default function AgentPanel({ filing }: Props) {
             Looks across years and companies with filing tools, does the math in code, and checks every quote and number
             against the sources before showing the answer. Slower than the Q&A above.
           </p>
+          <div style={{ display: 'flex', gap: 6, marginTop: 8 }} role="group" aria-label="Agent mode">
+            {(['plan', 'deep'] as AgentMode[]).map(m => (
+              <button
+                key={m}
+                onClick={() => setMode(m)}
+                disabled={running}
+                aria-pressed={mode === m}
+                title={m === 'plan' ? 'Plans the research, runs the steps in code, then writes: fewer model calls' : 'The model picks tools step by step: slower, more flexible'}
+                style={{
+                  fontSize: 11, padding: '3px 9px', borderRadius: 10, border: '1px solid var(--border2)',
+                  background: mode === m ? 'var(--accent)' : 'var(--bg2)', color: mode === m ? '#fff' : 'var(--text2)',
+                }}
+              >
+                {m === 'plan' ? 'Plan (faster)' : 'Deep'}
+              </button>
+            ))}
+          </div>
         </div>
         {turns.length > 0 && (
           <button onClick={reset} style={{ fontSize: 12, color: 'var(--text2)', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '5px 10px', background: 'var(--bg2)', whiteSpace: 'nowrap' }}>
@@ -207,6 +275,46 @@ export default function AgentPanel({ filing }: Props) {
                         {step.ok && <span style={{ color: 'var(--text3)' }}> — {step.evidence} sourced item{step.evidence === 1 ? '' : 's'}</span>}
                         {step.ok === false && <span style={{ color: 'var(--red)' }}> — {step.error}</span>}
                       </span>
+                    </li>
+                  )
+                }
+                if (step.kind === 'plan') {
+                  const state = step.ok === undefined ? '…' : step.ok ? '✓' : '✕'
+                  const color = step.ok === undefined ? 'var(--text3)' : step.ok ? 'var(--green)' : 'var(--red)'
+                  return (
+                    <li key={si} style={{ fontSize: 12, color: 'var(--text2)', display: 'flex', gap: 8 }}>
+                      <span style={{ color, fontWeight: 700, width: 12 }}>{state}</span>
+                      <span>
+                        <strong style={{ color: 'var(--text)' }}>{ACTION_LABELS[step.action] || step.action}</strong>
+                        <span style={{ color: 'var(--text2)' }}> {step.company}</span>
+                        <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--text3)' }}> {step.detail}</span>
+                        {step.ok && <span style={{ color: 'var(--text3)' }}> — {step.evidence} sourced item{step.evidence === 1 ? '' : 's'}</span>}
+                        {step.ok === false && <span style={{ color: 'var(--red)' }}> — {step.error}</span>}
+                        {step.ok === undefined && step.message && <span style={{ color: 'var(--text3)' }}> — {step.message}</span>}
+                      </span>
+                    </li>
+                  )
+                }
+                if (step.kind === 'ask') {
+                  return (
+                    <li key={si} style={{ fontSize: 12, color: 'var(--text)', paddingLeft: 20 }}>
+                      <div style={{ marginBottom: 4 }}>{step.question}</div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {step.options.map(option => (
+                          <button
+                            key={option}
+                            onClick={() => submit('', option)}
+                            disabled={running || !!step.answered}
+                            style={{
+                              fontSize: 11, fontFamily: 'var(--mono)', padding: '3px 9px', borderRadius: 'var(--radius)',
+                              border: '1px solid var(--accent)', color: step.answered === option ? '#fff' : 'var(--accent)',
+                              background: step.answered === option ? 'var(--accent)' : 'var(--card)',
+                            }}
+                          >
+                            {option}
+                          </button>
+                        ))}
+                      </div>
                     </li>
                   )
                 }
@@ -239,7 +347,10 @@ export default function AgentPanel({ filing }: Props) {
                 {turn.result.status === 'answered'
                   ? <span style={{ ...chip, color: 'var(--green)', background: 'var(--green-bg)' }}>Verified answer</span>
                   : <span style={{ ...chip, color: 'var(--red)', background: 'var(--red-bg)' }}>Not enough evidence</span>}
-                <span style={{ ...chip, color: 'var(--text2)', background: 'var(--bg2)' }}>{turn.result.tool_rounds} tool round{turn.result.tool_rounds === 1 ? '' : 's'}</span>
+                <span style={{ ...chip, color: 'var(--text2)', background: 'var(--bg2)' }}>
+                  {turn.result.tool_rounds} {turn.result.mode === 'plan' ? 'research step' : 'tool round'}{turn.result.tool_rounds === 1 ? '' : 's'}
+                </span>
+                <span style={{ ...chip, color: 'var(--text2)', background: 'var(--bg2)' }}>{turn.result.model_calls} model call{turn.result.model_calls === 1 ? '' : 's'}</span>
                 {turn.result.verify_retries > 0 && <span style={{ ...chip, color: 'var(--text2)', background: 'var(--bg2)' }}>{turn.result.verify_retries} retry</span>}
                 {turn.result.stop_reason && <span style={{ ...chip, color: 'var(--text2)', background: 'var(--bg2)' }}>{STOP_REASONS[turn.result.stop_reason] || turn.result.stop_reason}</span>}
                 {turn.result.estimated_cost_usd !== null && <span style={{ ...chip, color: 'var(--text2)', background: 'var(--bg2)' }}>${turn.result.estimated_cost_usd.toFixed(4)}</span>}

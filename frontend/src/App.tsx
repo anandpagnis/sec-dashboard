@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
 import SearchBar from './components/SearchBar'
+import CompanyBrief from './components/CompanyBrief'
 import CompanyOverview from './components/CompanyOverview'
 import FilingsTable from './components/FilingsTable'
 import FinancialHighlights from './components/FinancialHighlights'
@@ -160,7 +161,12 @@ export default function App() {
           {/* Main content */}
           <main style={{ padding: '28px 32px', maxWidth: 1200 }}>
 
-            {activeTab === 'overview' && <CompanyOverview company={company} />}
+            {activeTab === 'overview' && (
+              <>
+                <CompanyOverview company={company} />
+                <CompanyBrief key={company.cik} ticker={company.tickers[0]} />
+              </>
+            )}
 
             {activeTab === 'filings' && (
               <div style={{ animation: 'fadeUp 0.25s ease' }}>

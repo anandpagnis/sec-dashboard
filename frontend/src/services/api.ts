@@ -142,29 +142,50 @@ export interface AgentResult {
   output_tokens: number
   estimated_cost_usd: number | null
   stop_reason: string | null
+  model_calls: number
+  mode: 'plan' | 'deep'
+  plan: PlanStep[] | null
 }
+
+export interface PlanStep {
+  action: string
+  company: string
+  metric?: string | null
+  denominator?: string | null
+  years?: number[]
+  query?: string | null
+  section?: string | null
+  statement?: string | null
+}
+
+export type AgentMode = 'plan' | 'deep'
 
 export type AgentEvent =
   | { type: 'start'; thread_id: string }
   | { type: 'tool_call'; id: string; name: string; args: Record<string, unknown> }
   | { type: 'tool_result'; id: string; name: string; ok: boolean; error: string | null; evidence_count: number; preview: string }
   | { type: 'limit'; reason: string }
+  | { type: 'plan'; steps: PlanStep[] }
+  | { type: 'progress'; index: number; message: string }
+  | { type: 'step_result'; index: number; action: string; company: string; ok: boolean; error: string | null; evidence_count: number; preview: string }
+  | { type: 'needs_input'; question: string; options: string[] }
   | { type: 'draft'; claims: number; parsed: boolean }
-  | { type: 'verification'; passed: boolean; citations_total: number; citations_valid: number; failures: ClaimFailure[]; retrying: boolean }
+  | { type: 'verification'; check?: 'citations' | 'support'; passed: boolean; citations_total: number; citations_valid: number; failures: ClaimFailure[]; retrying: boolean }
   | { type: 'final'; result: AgentResult }
   | { type: 'error'; message: string }
 
 /** Streams agent events as they arrive. Uses fetch because axios cannot read a streamed response body. */
 export async function askAgent(
-  question: string,
+  question: string | null,
   threadId: string | null,
   onEvent: (event: AgentEvent) => void,
   signal?: AbortSignal,
+  options: { mode?: AgentMode; resume?: string } = {},
 ): Promise<void> {
   const response = await fetch('/api/agent/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, thread_id: threadId, stream: true }),
+    body: JSON.stringify({ question, thread_id: threadId, stream: true, mode: options.mode, resume: options.resume }),
     signal,
   })
   if (!response.ok || !response.body) {
@@ -191,3 +212,55 @@ export async function askAgent(
 }
 
 export default api
+
+// ---------------------------------------------------------------------------
+// Company Brief (GET /api/companies/{ticker}/brief)
+// ---------------------------------------------------------------------------
+
+export interface SourceRef { accession: string; locator: string }
+
+export interface TrendRow {
+  fiscal_year: number
+  revenue: number | null
+  gross_profit: number | null
+  operating_income: number | null
+  net_income: number | null
+  operating_cash_flow: number | null
+  total_liabilities: number | null
+  stockholders_equity: number | null
+  gross_margin: number | null
+  operating_margin: number | null
+  net_margin: number | null
+  liabilities_to_equity: number | null
+  revenue_growth_pct: number | null
+  revenue_source?: SourceRef | null
+}
+
+export interface RiskHeadingRef { heading: string; fiscal_year: number; accession: string; locator: string }
+
+export interface CompanyBriefData {
+  company: string
+  name: string | null
+  generated_at: string
+  profile: { cik?: string; name?: string; sic_description?: string | null; fiscal_year_end?: string | null; exchanges?: string[] }
+  years: number[]
+  trends: TrendRow[]
+  quarters: { period_start: string; period_end: string; value: number; accession: string }[]
+  size_rank: { metric: string; period: string; position: number; total: number; percentile: number; note: string } | null
+  risk_changes: {
+    from_year: number; to_year: number; added: RiskHeadingRef[]; removed: RiskHeadingRef[]
+    reworded: { before: RiskHeadingRef; after: RiskHeadingRef }[]; unchanged_count: number
+  } | null
+  section_changes: Record<string, { from_year: number; to_year: number; change_score: number; rising_terms: string[] }>
+  tone: { years: number[]; previous: { per_thousand: Record<string, number> } | null; latest: { per_thousand: Record<string, number> } } | null
+  events: { date: string; form: string; accession: string; url: string; items: { code: string; description: string }[] }[]
+  insiders: { filings_last_90_days: number; filings_last_365_days: number; parsed: number; shares_bought: number; shares_sold: number } | null
+  summary: AgentAnswer | null
+  summary_verification: VerificationReport | null
+  notes: string[]
+}
+
+export const getCompanyBrief = (ticker: string, summary = false) =>
+  api.get<CompanyBriefData>(`/companies/${encodeURIComponent(ticker)}/brief`, { params: { summary }, timeout: 300000 }).then(r => r.data)
+
+export const briefMarkdownUrl = (ticker: string) => `/api/companies/${encodeURIComponent(ticker)}/brief.md`

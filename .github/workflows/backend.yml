@@ -21,8 +21,8 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install -r requirements-dev.txt
-      # Uses fixture filings and a scripted model: no network, no API keys.
-      - run: python -m pytest -q
+      # Lint, then tests on fixture filings with a scripted model: no network, no API keys.
+      - run: make check
 
   # Real-model evaluation gate. Runs only when started by hand, because each run costs money.
   # Needs: labeled questions in backend/evals/questions/real_smoke.jsonl, a reviewed baseline in
@@ -53,5 +53,5 @@ jobs:
         run: |
           test -f evals/questions/real_smoke.jsonl || { echo "::error::Add labeled questions at backend/evals/questions/real_smoke.jsonl"; exit 1; }
           test -f evals/baselines/graph.json || { echo "::error::Commit a reviewed baseline at backend/evals/baselines/graph.json"; exit 1; }
-      - run: python -m evals.run_eval --config graph --store sec --questions evals/questions/real_smoke.jsonl --split dev --out evals/results/graph.json
+      - run: python -m evals.run_eval --config planner --store sec --questions evals/questions/real_smoke.jsonl --split dev --out evals/results/graph.json
       - run: python -m evals.check_regression evals/results/graph.json evals/baselines/graph.json --margin 0.05

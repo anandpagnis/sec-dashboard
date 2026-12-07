@@ -1,0 +1,12 @@
+# Lint settings for the code added with the agent. Run: make check (or ruff check).
+line-length = 160
+target-version = "py310"
+include = ["agent/**/*.py", "db/**/*.py", "evals/**/*.py", "tests/**/*.py", "routes/agent.py", "routes/companies.py",
+           "app.py", "deps.py", "logging_setup.py", "mcp_server.py", "sec_client.py"]
+
+[lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008", "B905", "E741", "UP007", "UP045"]  # FastAPI Depends() defaults; zip strictness; short names; Optional[...] kept
+
+[lint.isort]
+known-first-party = ["agent", "db", "evals", "routes", "models", "rag", "parser", "sec_client", "deps", "logging_setup", "app", "mcp_server"]

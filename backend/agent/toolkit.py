@@ -6,9 +6,11 @@ so both expose identical behavior. Every function returns a typed result plus th
 never in the model.
 """
 
+import asyncio
 import hashlib
 import json
 import math
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -22,6 +24,8 @@ from models import FilingDetail
 from rag import FilingRAG
 from sec_client import SECClient
 
+from .algorithms import hungarian
+from .nlp import cosine
 from .numbers import parse_cell, source_values
 from .retriever import FilingRetriever, normalize_section
 from .schemas import (
@@ -33,6 +37,7 @@ from .schemas import (
     PeriodChange,
     PeriodComparison,
     PeriodValue,
+    QueryResult,
     RatioResult,
     RiskFactorDiff,
     RiskHeading,
@@ -40,9 +45,9 @@ from .schemas import (
     SearchResult,
     StatementResult,
 )
-from .store import FilingNotFound, FilingStore, fiscal_year_of
+from .store import FilingNotFound, FilingStore, SQLiteFilingStore, fiscal_year_of
 
-PASSAGE_CHARS = 2000
+PASSAGE_CHARS = 900   # small prompts keep an 8,192-token context enough on a laptop
 TABLE_CHARS = 6000
 
 STATEMENT_TITLES = {
@@ -116,6 +121,8 @@ HEADING_SEQUENCE_MATCH = 0.85   # nearly the same heading text
 HEADING_OVERLAP_MATCH = 0.6     # same topic words in the heading
 PARAGRAPH_MATCH = 0.3           # TF-IDF cosine of the paragraphs; unrelated pairs scored at most 0.21
 UNCHANGED = 0.9                 # heading sequence similarity at or above this counts as unchanged
+# Embedding cosine for "same meaning"; not yet calibrated: run `python -m evals.risk_matching --embeddings`.
+EMBEDDING_MATCH = float(os.getenv("RISK_EMBEDDING_MATCH", 0.85))
 
 
 class ToolInputError(ValueError):
@@ -130,6 +137,37 @@ class ToolOutput:
 
 def _short_id(payload: Any) -> str:
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:8]
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+_QUERY_STOPWORDS = {"what", "which", "how", "did", "does", "the", "and", "for", "from", "with", "that", "this",
+                    "were", "was", "are", "is", "its", "their", "change", "changed", "between", "during", "year"}
+
+
+def focus_passage(text: str, question: str, max_chars: int = PASSAGE_CHARS) -> str:
+    """The contiguous run of sentences that best matches the question, at most `max_chars` long.
+
+    The run is copied verbatim from the passage, so quotes taken from it still verify against the filing.
+    """
+    if len(text) <= max_chars:
+        return text
+    terms = {w for w in re.findall(r"[a-z0-9]+", question.lower()) if len(w) > 2 and w not in _QUERY_STOPWORDS}
+    spans, start = [], 0
+    for match in _SENTENCE_END.finditer(text):
+        spans.append((start, match.start()))
+        start = match.end()
+    spans.append((start, len(text)))
+    spans = [(a, b) for a, b in spans if b > a]
+    scores = [len(terms & set(re.findall(r"[a-z0-9]+", text[a:b].lower()))) for a, b in spans]
+    best, best_score = (0, min(len(text), max_chars)), -1
+    for i in range(len(spans)):
+        total, j = 0, i
+        while j < len(spans) and spans[j][1] - spans[i][0] <= max_chars:
+            total += scores[j]
+            j += 1
+        if j > i and total > best_score:
+            best, best_score = (spans[i][0], spans[j - 1][1]), total
+    return text[best[0]:best[1]] if best_score >= 0 else text[:max_chars]
 
 
 def _company_label(filing: FilingDetail, fallback: str) -> str:
@@ -227,26 +265,40 @@ def _tfidf_similarity(old_bodies: list[str], new_bodies: list[str], max_words: i
     ]
 
 
-def match_risks(old: list[tuple[str, int, str]], new: list[tuple[str, int, str]]) -> list[tuple[int, int, float, float]]:
+def match_risks(
+    old: list[tuple[str, int, str]],
+    new: list[tuple[str, int, str]],
+    method: str = "optimal",
+    vectors: Optional[tuple[list[list[float]], list[list[float]]]] = None,
+) -> list[tuple[int, int, float, float]]:
     """One-to-one matches between two years' risk factors: (old index, new index, heading similarity,
-    paragraph similarity). Two risks match when their headings are worded alike or the paragraphs under
-    them are alike; the strongest pairs are taken first and each risk is used once."""
+    paragraph similarity), ordered by new index.
+
+    Two risks can match when their headings are worded alike, the paragraphs under them are alike
+    (TF-IDF), or, when embeddings are given, their meaning is alike. Among allowed pairs, "optimal" uses
+    the Hungarian algorithm to maximize total similarity; "greedy" takes the strongest pairs first.
+    """
     paragraph = _tfidf_similarity([b for _, _, b in old], [b for _, _, b in new])
-    candidates = []
+    score: list[list[Optional[float]]] = [[None] * len(new) for _ in old]
+    detail = {}
     for i, (ha, _, _) in enumerate(old):
         for j, (hb, _, _) in enumerate(new):
             seq, overlap = _heading_similarity(ha, hb)
-            heading = max(seq, overlap)
-            alike = seq >= HEADING_SEQUENCE_MATCH or overlap >= HEADING_OVERLAP_MATCH or paragraph[i][j] >= PARAGRAPH_MATCH
-            if alike:
-                candidates.append((max(heading, paragraph[i][j]), i, j, seq, paragraph[i][j]))
-    used_old, used_new, matches = set(), set(), []
-    for _, i, j, seq, para in sorted(candidates, reverse=True):
-        if i not in used_old and j not in used_new:
-            used_old.add(i)
-            used_new.add(j)
-            matches.append((i, j, seq, para))
-    return matches
+            meaning = cosine(vectors[0][i], vectors[1][j]) if vectors else 0.0
+            if (seq >= HEADING_SEQUENCE_MATCH or overlap >= HEADING_OVERLAP_MATCH
+                    or paragraph[i][j] >= PARAGRAPH_MATCH or meaning >= EMBEDDING_MATCH):
+                score[i][j] = max(seq, overlap, paragraph[i][j], meaning)
+                detail[(i, j)] = (seq, paragraph[i][j])
+    if method == "greedy":
+        pairs, used_old, used_new = [], set(), set()
+        for _, i, j in sorted(((s, i, j) for i, row in enumerate(score) for j, s in enumerate(row) if s is not None), reverse=True):
+            if i not in used_old and j not in used_new:
+                used_old.add(i)
+                used_new.add(j)
+                pairs.append((i, j))
+    else:
+        pairs = [(i, j) for i, j in hungarian([[-(s or 0.0) for s in row] for row in score]) if score[i][j] is not None]
+    return sorted(((i, j, *detail[(i, j)]) for i, j in pairs), key=lambda m: m[1])
 
 
 # ---------------------------------------------------------------------------
@@ -281,7 +333,7 @@ class FilingToolkit:
 
         passages, evidence = [], []
         for doc in docs:
-            text = doc.page_content[:PASSAGE_CHARS]
+            text = focus_passage(doc.page_content, question)
             meta = doc.metadata
             passages.append(Passage(
                 rank=meta["rank"], accession=filing.accession_number, company=label, fiscal_year=year,
@@ -299,7 +351,9 @@ class FilingToolkit:
 
     # -- get_financial_statement --------------------------------------------
 
-    async def get_financial_statement(self, company: str, statement: str, fiscal_year: Optional[int] = None) -> ToolOutput:
+    async def get_financial_statement(
+        self, company: str, statement: str, fiscal_year: Optional[int] = None, rows: Optional[list[str]] = None
+    ) -> ToolOutput:
         kind = STATEMENT_ALIASES.get(statement.strip().lower())
         if kind is None:
             raise ToolInputError(f"Unknown statement '{statement}'. Use 'income', 'balance' or 'cash_flow'.")
@@ -316,12 +370,12 @@ class FilingToolkit:
             )
         _, ix, table = max(scored, key=lambda item: (item[0], -item[1]))
         locator = table.citation_id or f"financial_tables:T{ix + 1}"
-        line_items = [
-            LineItem(label=row[0], cells=row[1:], values=[parse_cell(c) for c in row[1:]])
-            for row in table.rows if row
-        ]
+        wanted = [r.lower() for r in rows or []]
+        kept = [row for i, row in enumerate(table.rows) if row and (
+            not wanted or i == 0 or any(w in row[0].lower() for w in wanted))]  # keep the header row
+        line_items = [LineItem(label=row[0], cells=row[1:], values=[parse_cell(c) for c in row[1:]]) for row in kept]
         unit_match = re.search(r"in (thousands|millions|billions)", f"{table.raw_title or ''} {table.normalized_text[:400]}", re.I)
-        text = table.normalized_text[:TABLE_CHARS]
+        text = "\n".join(" | ".join(row) for row in kept)[:TABLE_CHARS]
         label = _company_label(filing, company)
         year = fiscal_year_of(filing)
         result = StatementResult(
@@ -377,7 +431,45 @@ class FilingToolkit:
         # The latest period end in the year, then the most recently filed value (picks up restatements).
         return max(picked, key=lambda e: (e["end"], e.get("filed") or "", e.get("form") == "10-K"))
 
+    @staticmethod
+    def _pick_unit(units) -> Optional[str]:
+        units = list(units)
+        return next((u for u in ("USD", "USD/shares", "pure", "shares") if u in units), units[0] if units else None)
+
+    def _missing_tag_error(self, company: str, tag: str, tried: list[str], fiscal_year: int, names: list[str]) -> ToolInputError:
+        if tried:
+            return ToolInputError(f"{company.upper()} reports {', '.join(tried)} but has no annual 10-K value for fiscal {fiscal_year}.")
+        wanted = self._candidate_tags(tag)[0][1].lower()
+        close = [n for n in names if wanted in n.lower()][:8]
+        hint = f" Similar tags: {', '.join(close)}." if close else ""
+        aliases = ", ".join(sorted(XBRL_ALIASES))
+        return ToolInputError(f"{company.upper()} has no XBRL tag '{tag}'.{hint} Friendly names you can use: {aliases}.")
+
+    async def _metric_sql(self, company: str, tag: str, fiscal_year: int) -> MetricValue:
+        """Same rules as _metric, answered by SQL over the stored facts (see Database.annual_value)."""
+        try:
+            cik = await self.store.ensure_facts(company)
+        except FilingNotFound as exc:
+            raise ToolInputError(str(exc)) from exc
+        db, tried = self.store.db, []
+        for taxonomy, name in self._candidate_tags(tag):
+            for tax in ([taxonomy] if taxonomy else TAXONOMIES):
+                unit = self._pick_unit(db.units(cik, tax, name))
+                if unit is None:
+                    continue
+                tried.append(f"{tax}:{name}")
+                row = db.annual_value(cik, tax, name, unit, fiscal_year)
+                if row:
+                    return MetricValue(
+                        company=company.upper(), tag=f"{tax}:{name}", fiscal_year=fiscal_year, value=row["value"], unit=unit,
+                        start=row["period_start"] or None, end=row["period_end"], accession=row["accession"],
+                        form=row["form"], filed=row["filed"], locator=f"xbrl:{tax}:{name}:FY{fiscal_year}",
+                    )
+        raise self._missing_tag_error(company, tag, tried, fiscal_year, db.tags(cik))
+
     async def _metric(self, company: str, tag: str, fiscal_year: int) -> MetricValue:
+        if isinstance(self.store, SQLiteFilingStore):
+            return await self._metric_sql(company, tag, fiscal_year)
         facts = (await self._facts(company)).get("facts", {})
         tried = []
         for taxonomy, name in self._candidate_tags(tag):
@@ -386,7 +478,7 @@ class FilingToolkit:
                 if not concept:
                     continue
                 units = concept.get("units", {})
-                unit = next((u for u in ("USD", "USD/shares", "pure", "shares") if u in units), next(iter(units), None))
+                unit = self._pick_unit(units)
                 if unit is None:
                     continue
                 tried.append(f"{tax}:{name}")
@@ -398,14 +490,8 @@ class FilingToolkit:
                         form=entry.get("form", ""), filed=entry.get("filed"),
                         locator=f"xbrl:{tax}:{name}:FY{fiscal_year}",
                     )
-        if tried:
-            raise ToolInputError(f"{company.upper()} reports {', '.join(tried)} but has no annual 10-K value for fiscal {fiscal_year}.")
         names = sorted({n for tax in TAXONOMIES for n in facts.get(tax, {})})
-        wanted = self._candidate_tags(tag)[0][1].lower()
-        close = [n for n in names if wanted in n.lower()][:8]
-        hint = f" Similar tags: {', '.join(close)}." if close else ""
-        aliases = ", ".join(sorted(XBRL_ALIASES))
-        raise ToolInputError(f"{company.upper()} has no XBRL tag '{tag}'.{hint} Friendly names you can use: {aliases}.")
+        raise self._missing_tag_error(company, tag, tried, fiscal_year, names)
 
     @staticmethod
     def _metric_evidence(m: MetricValue) -> Evidence:
@@ -417,6 +503,28 @@ class FilingToolkit:
     async def get_xbrl_metric(self, company: str, tag: str, fiscal_year: int) -> ToolOutput:
         metric = await self._metric(company, tag, fiscal_year)
         return ToolOutput(metric, [self._metric_evidence(metric)])
+
+    # -- query_database (needs SQLiteFilingStore) -----------------------------
+
+    async def query_database(self, companies: list[str], sql: str) -> ToolOutput:
+        if not isinstance(self.store, SQLiteFilingStore):
+            raise ToolInputError("The database is not enabled; use get_xbrl_metric or compare_periods instead.")
+        for company in companies:
+            try:
+                await self.store.ensure_facts(company)
+            except FilingNotFound as exc:
+                raise ToolInputError(str(exc)) from exc
+        try:
+            columns, rows = await asyncio.to_thread(self.store.db.run_readonly_query, sql)
+        except ValueError as exc:
+            raise ToolInputError(f"{exc} Query the annual_facts view with a single SELECT.") from exc
+        evidence = [
+            Evidence(accession=str(r["accession"]), locator=str(r["locator"]), kind="xbrl", company=r.get("company"),
+                     fiscal_year=r.get("fiscal_year"), values=[float(r["value"])])
+            for r in rows
+            if r.get("accession") and r.get("locator") and isinstance(r.get("value"), (int, float))
+        ]
+        return ToolOutput(QueryResult(sql=sql, columns=columns, rows=rows, citable=bool(evidence)), evidence)
 
     # -- compute_ratio --------------------------------------------------------
 
@@ -489,6 +597,17 @@ class FilingToolkit:
 
     # -- compare_risk_factors -------------------------------------------------
 
+    async def _risk_vectors(self, old_blocks, new_blocks):
+        """Embeddings of each risk (heading plus the start of its paragraph), or None without Ollama."""
+        texts = [f"{h}. {body[:300]}" for h, _, body in old_blocks + new_blocks]
+        try:
+            vectors = await self.rag._embed_many(texts, os.getenv("LOCAL_EMBED_MODEL", "nomic-embed-text"))
+        except Exception:
+            return None
+        if not all(vectors):
+            return None
+        return vectors[:len(old_blocks)], vectors[len(old_blocks):]
+
     async def compare_risk_factors(self, company: str, from_year: int, to_year: int) -> ToolOutput:
         old = await self._filing(company, from_year)
         new = await self._filing(company, to_year)
@@ -502,7 +621,7 @@ class FilingToolkit:
             text, line, _ = block
             return RiskHeading(heading=text, fiscal_year=year, accession=filing.accession_number, locator=f"risk_factors:L{line}-L{line}")
 
-        matches = match_risks(old_blocks, new_blocks)
+        matches = match_risks(old_blocks, new_blocks, vectors=await self._risk_vectors(old_blocks, new_blocks))
         matched_old, matched_new = {i for i, *_ in matches}, {j for _, j, *_ in matches}
         reworded = [
             RiskRewording(

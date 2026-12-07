@@ -1,161 +1,203 @@
 # SEC 10-K Research Dashboard
 
-A full-stack research terminal for SEC 10-K filings. Search any public ticker, pull the company profile and filing history from EDGAR, inspect parsed filing sections and financial tables, review XBRL-derived highlights, and ask questions with a local Ollama model.
+A research terminal for SEC 10-K filings that runs on a laptop. Search any public ticker, read parsed
+filing sections and financial tables, get a one-click **Company Brief**, and ask multi-step questions
+to a **research agent** whose every quote and number is checked against the filings before it is shown.
+Everything runs locally with an Ollama model; no paid services are needed.
 
-- Live ticker search and company lookup
-- Full 10-K history, including archived filings
-- Parsed filing sections for Business, Risk Factors, MD&A, Quantitative Disclosures, and Financial Statements
-- Clean financial statement table viewing with short titles, expandable table browsing
-- XBRL-based financial highlights for fast scanning
-- Local filing Q&A with hybrid retrieval, reranking, and evidence citations
-- Cross-checkable answer refs that jump back to the source evidence
+- Live ticker search, full 10-K history, parsed sections and financial tables
+- **Company Brief:** five-year trend, margins, recent quarters, size rank, risk factor changes, how much
+  the wording changed, recent 8-K events and insider (Form 4) filings, computed from SEC data in code
+- **Local Filing Q&A:** single-pass hybrid retrieval (BM25, embeddings, rank fusion, reranking) with evidence chips
+- **Multi-step Research Agent:** LangGraph agent that plans, researches in parallel and writes a cited answer;
+  a deterministic check confirms every citation, and unverified claims are withheld
+- **SQL data layer:** filings and XBRL facts stored in SQLite, so a second look at a company makes no SEC requests
+- Read-only **MCP server** exposing the same tools to Claude Desktop or Cursor
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  A["Search ticker"] --> B["SEC company lookup"]
-  B --> C["10-K history + filing fetch"]
-  C --> D["Parser"]
-  D --> E["Sections, tables, XBRL highlights"]
-  E --> F["Local RAG with Ollama"]
-  F --> G["Answer + evidence refs"]
-  E --> H["Financial table viewer"]
+  A["Search ticker"] --> B["SEC EDGAR"]
+  B --> C["Parser: sections, tables"]
+  B --> X["XBRL facts"]
+  C --> DB[("SQLite: filings, facts, embeddings")]
+  X --> DB
+  DB --> Q["Local Filing Q&A"]
+  DB --> BR["Company Brief"]
+  DB --> AG["Research agent"]
 ```
 
-The backend fetches live SEC data, parses the filing, and returns a structured filing payload. The frontend renders that payload into the overview, filing history, financial statements, and local Q&A views.
+## Quick start (M1 Mac)
 
-## Quick Start
-
-### Requirements
-
-- Python 3.11+
-- Node 18+
-- Ollama for local LLM and embedding support
-
-### Backend
+Requirements: Python 3.10 or newer (use Homebrew's Python 3.12, not the system 3.9), Node 18+, Ollama.
 
 ```bash
-cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+brew install ollama
+```
+
+```bash
+ollama pull qwen3.5:4b && ollama pull nomic-embed-text
+```
+
+Start Ollama in its own terminal. The two optional settings halve the memory the model needs for long
+conversations; check with `ollama ps` that the size dropped, and drop them if answers get worse:
+
+```bash
+OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_MAX_LOADED_MODELS=1 ollama serve
+```
+
+Backend, in another terminal:
+
+```bash
+cd backend && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+```
+
+```bash
+export SEC_USER_AGENT="Your Name your.email@example.com"
+```
+
+```bash
 uvicorn app:app --reload --port 8000
 ```
 
-The API runs at [http://127.0.0.1:8000](http://127.0.0.1:8000) and FastAPI docs are available at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
-
-### Frontend
+Frontend, in another terminal:
 
 ```bash
-cd frontend
-npm install
-npm run dev
+cd frontend && npm install && npm run dev
 ```
 
-The app runs at [http://127.0.0.1:5173](http://127.0.0.1:5173).
+Open http://localhost:5173. API documentation is at http://localhost:8000/docs.
 
-### Optional local LLM
+### Memory and model choice
 
-```bash
-ollama pull llama3.2
-ollama pull nomic-embed-text
-ollama pull qwen3:8b
-OLLAMA_CONTEXT_LENGTH=32768 ollama serve
-```
+The agent picks its model and context window from the Mac's memory (`backend/agent/llm.py`):
 
-The Q&A panel uses `llama3.2` by default for answers and `nomic-embed-text` for dense retrieval. If Ollama is not available, the Q&A panel falls back to local retrieval so the rest of the app still works.
+| Memory | Model | Context window | Approximate memory in use |
+| --- | --- | --- | --- |
+| 8 GB | `qwen3.5:4b` | 8,192 tokens | about 4 GB |
+| 16 GB | `qwen3.5:4b` | 16,384 tokens | about 5 GB |
+| 32 GB or more | `qwen3.5:9b` | 16,384 tokens | more |
 
-The multi-step agent uses `qwen3:8b` by default, which fits a Mac with 16 GB of memory. With 32 GB or more, `qwen3:14b` or `qwen3:30b-a3b` should do better; set `AGENT_MODEL` to switch. Ollama's default context window (about 4,096 tokens) is too small for the agent; it asks for 32,768 itself, and `OLLAMA_CONTEXT_LENGTH` sets the same for every client.
+The Local Filing Q&A uses the same model, so Ollama only holds one chat model. Thinking mode is off by
+default for speed. Compare models on your own Mac with `python -m evals.bakeoff` (see below).
 
 ## Using the app
 
-1. Search any ticker such as `AAPL`, `MSFT`, or `NVDA`.
-2. Open the company overview and check the filing history.
-3. Select a 10-K to load the filing analysis.
-4. Review the financial highlights and the extracted financial tables.
-5. Use the Local Filing Q&A panel to ask questions about the filing.
-6. Click the evidence chips to jump back to the supporting lines or table.
+1. Search a ticker such as `AAPL`, `MSFT` or `NVDA`.
+2. **Overview tab:** click **Build brief** for the Company Brief; download it as Markdown or print it.
+3. **10-K History:** pick a filing to open the filing view: highlights, tables, sections.
+4. **Local Filing Q&A:** quick questions about the open filing.
+5. **Multi-step Research Agent:** questions across years or companies. **Plan** mode (default) makes 2 to 3
+   model calls; **Deep** mode lets the model pick tools step by step. Citation chips jump to the cited
+   line. If a company name is unclear, the agent asks which one you meant.
 
-The financial table viewer keeps the three core statements easy to reach:
+## Research agent
 
-- Income Statement
-- Balance Sheet
-- Cash Flow Statement
+```mermaid
+flowchart LR
+  Q["Question"] --> P["plan (1 model call)"]
+  P --> R["resolve companies (may ask you)"]
+  R --> E1["step 1"] & E2["step 2"] & E3["step ..."]
+  E1 & E2 & E3 --> W["write (1 model call)"]
+  W --> V["citation check (code)"]
+  V --> S["support check (1 model call)"]
+  S -- "passes" --> A["answer"]
+  V & S -- "fails, retry left" --> W
+  V & S -- "fails again" --> N["not enough evidence"]
+```
+
+- **Steps run in code, in parallel** (LangGraph `Send`): metric and ratio trends, risk factor changes,
+  passage search, statements, or a read-only SQL query. Each has a retry policy for SEC hiccups and a
+  cache, and streams progress messages.
+- **Citation check** (`backend/agent/verify.py`, no model): every quote must appear verbatim in a tool
+  result, every number must match a returned or computed value (allowing units and rounding), and every
+  citation must point at a source from this conversation.
+- **Support check:** for claims that rest on text, the model answers one yes-or-no question per claim:
+  does the cited text support it?
+- **Tools** (`backend/agent/toolkit.py`): `search_filing`, `get_financial_statement`, `get_xbrl_metric`,
+  `compute_ratio`, `compare_periods`, `compare_risk_factors`, `query_financial_database`. Arithmetic
+  happens in code. The same tools serve Deep mode and the MCP server.
+- **Memory:** reuse `thread_id` for follow-ups; earlier results stay citable. Older turns are trimmed to fit
+  the context window. Set `AGENT_CHECKPOINT_DB` to keep conversations in SQLite.
+- **LangGraph Studio:** `pip install "langgraph-cli[inmem]"`, then `langgraph dev` in `backend/` to watch the
+  graph run step by step.
+
+```bash
+curl -N -X POST http://127.0.0.1:8000/api/agent/ask -H 'Content-Type: application/json' -d '{"question": "How did AAPL gross margin change from 2024 to 2026, and what risk factors were added?"}'
+```
+
+The response is newline-delimited JSON: `start`, `plan`, `progress`, `step_result`, `draft`,
+`verification`, then `final`. A `needs_input` event carries options; send the choice back as
+`{"resume": "AAPL", "thread_id": "..."}`. Add `"mode": "deep"` for the tool loop, or `"stream": false`.
+
+## Text analysis
+
+All lightweight: plain Python and the `nomic-embed-text` model already used for search; no PyTorch.
+
+- **Risk factor changes:** heading detection, then one-to-one matching (Hungarian algorithm) on heading
+  wording, TF-IDF similarity of the paragraphs under each heading, and optionally embeddings. Measured on
+  37 hand-labeled pairs from Apple, Microsoft and NVIDIA: **precision 0.96, recall 0.93**
+  (`docs/decisions/0004-risk-factor-matching.md`).
+- **How much the wording changed:** year-over-year similarity of whole sections, plus the terms whose use
+  grew most (the "Lazy Prices" research found such changes carry signal).
+- **Tone:** share of negative, uncertain and litigious words with the Loughran-McDonald finance word lists.
+  The lists are free for academic use but not bundled: download the master dictionary CSV and set
+  `LM_DICTIONARY_PATH`, or save it as `~/.sec-dashboard/lm_dictionary.csv`.
 
 ## API
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/search/{ticker}` | Resolve a ticker to SEC company data and 10-K history |
-| GET | `/api/filing/{cik}/{accession_number}` | Fetch and parse a specific 10-K |
-| GET | `/api/financials/{cik}` | Return XBRL-derived financial highlights |
-| GET | `/api/autocomplete?q={query}` | Suggest tickers and company names |
-| POST | `/api/ask` | Ask the local filing-aware RAG system a question |
-| POST | `/api/agent/ask` | Ask the multi-step filing agent; streams steps, then a verified answer |
+| GET | `/api/search/{ticker}` | Company data and 10-K history |
+| GET | `/api/filing/{cik}/{accession_number}` | Fetch and parse a 10-K |
+| GET | `/api/financials/{cik}` | XBRL highlights |
+| GET | `/api/autocomplete?q={query}` | Ticker suggestions |
+| POST | `/api/ask` | Single-pass filing Q&A |
+| POST | `/api/agent/ask` | Research agent; streams steps, then a verified answer |
+| GET | `/api/companies/{ticker}/brief` | Company Brief (`?summary=true` adds a checked model summary) |
+| GET | `/api/companies/{ticker}/brief.md` | Company Brief as Markdown |
+| GET | `/api/companies/{ticker}/metrics?metric=revenue&years=2023,2024,2025` | Metric or ratio (`&denominator=`) by year |
+| GET | `/api/companies/{ticker}/risk-changes` | Risk factors added, removed, reworded |
+| GET | `/api/companies/{ticker}/section-change?section=mda` | How much a section's wording changed |
+| GET | `/api/companies/{ticker}/facts?tag=Revenues&limit=50&offset=0` | Stored XBRL values, paginated |
+| GET | `/health` | Model reachability, database size, cache hit rate |
 
-## Filing agent
+Errors share one format: `{"detail": "...", "error": {"code", "message", "request_id"}}`. Every response
+carries an `X-Request-ID` header, and logs are one JSON line per request and per agent step.
 
-The single-pass RAG above stays the fast default. For questions that need several filings, several
-lookups or arithmetic, `POST /api/agent/ask` runs an agent built with LangChain and LangGraph:
+## Data layer
 
-```mermaid
-flowchart LR
-  Q["Question"] --> P["plan: model with tools"]
-  P -- "tool calls" --> T["tools"] --> P
-  P -- "done" --> D["draft: structured answer"] --> V["verify: deterministic checks"]
-  V -- "passes" --> A["answer"]
-  V -- "fails, retry left" --> P
-  V -- "fails, no retry left" --> N["not enough evidence"]
-```
+One SQLite file (`~/.sec-dashboard/sec.db`, or `SEC_DASHBOARD_DB`). Schema changes are numbered SQL
+files in `backend/db/migrations`. The view `annual_facts` gives each company's latest-filed annual value
+per metric and year (a window function picks the newest of restated values). The agent's
+`query_financial_database` tool runs one SELECT on it through a read-only connection with an authorizer
+that rejects anything else, a time limit and a row cap. Embeddings are stored too, so each filing is
+embedded once.
 
-- **Tools** (`backend/agent/toolkit.py`): `search_filing` (wraps the existing hybrid retrieval through a
-  LangChain retriever), `get_financial_statement`, `get_xbrl_metric`, `compute_ratio`, `compare_periods`
-  and `compare_risk_factors`. Every result carries its accession number and locator. Arithmetic happens
-  in Python, not in the model.
-- **Verify** (`backend/agent/verify.py`): every quote must appear verbatim in a tool result, every number
-  must match a returned or computed value, and every citation must point at a source from this
-  conversation. One retry with the failures named, then "not enough evidence" with only the claims that
-  passed.
-- **Limits** per question: 6 tool rounds, 1 verify retry, and a token or dollar budget.
-- **Memory**: pass the same `thread_id` to ask follow-up questions. Conversations are kept in memory, or in
-  SQLite when `AGENT_CHECKPOINT_DB` is set.
-
-Configuration (environment variables):
+## Configuration
 
 | Variable | Meaning |
 | --- | --- |
-| `AGENT_PROVIDER` | `ollama` (default), `groq`, `openai` or `anthropic` |
-| `AGENT_MODEL` | Model name for that provider. Required except for Ollama (`qwen3:8b`). Pick one that calls tools reliably; very small local models often do not. |
-| `AGENT_OLLAMA_NUM_CTX` | Context window requested from Ollama, in tokens (default 32768) |
-| `AGENT_OLLAMA_REASONING` | `true` (default) lets Qwen3 think before answering and keeps that text out of the answer; `false` turns thinking off for speed; `auto` sends nothing, for models that cannot think |
-| `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | The provider's key. Keep keys out of the repository. |
+| `SEC_USER_AGENT` | Your name and email; the SEC asks for real contact details |
+| `AGENT_PROVIDER`, `AGENT_MODEL` | `ollama` (default) or a hosted provider (`pip install -r requirements-hosted.txt`) and its model |
+| `AGENT_MEMORY_GB`, `AGENT_OLLAMA_NUM_CTX` | Override the memory profile or the context window |
+| `AGENT_OLLAMA_REASONING` | `false` (default), `true` to let the model think first, `auto` for models that cannot |
+| `AGENT_PROMPT_VERSION` | `v1` (default) or `v2` planner and writer prompts |
+| `AGENT_ENTAILMENT_CHECK` | `true` (default) runs the support check for text claims |
 | `AGENT_MAX_TOOL_ROUNDS`, `AGENT_MAX_VERIFY_RETRIES`, `AGENT_MAX_TOKENS`, `AGENT_MAX_COST_USD` | Limits per question |
-| `AGENT_PRICE_INPUT_PER_MTOK`, `AGENT_PRICE_OUTPUT_PER_MTOK` | Dollars per million tokens, for cost estimates and the dollar cap |
-| `AGENT_CHECKPOINT_DB` | Path to a SQLite file for conversation memory |
-| `AGENT_FIXTURES_DIR` | Serve saved filings instead of live SEC data, for example `tests/fixtures/data` |
+| `AGENT_CHECKPOINT_DB` | SQLite file for conversation memory |
+| `SEC_DASHBOARD_DB` | SQLite file for filings, facts and embeddings |
+| `AGENT_FIXTURES_DIR` | Serve the saved test filings instead of live SEC data |
+| `LOCAL_LLM_MODEL`, `LOCAL_EMBED_MODEL` | Q&A answer model (defaults to the agent's) and embedding model |
+| `OLLAMA_BASE_URL` | Default `http://127.0.0.1:11434` |
+| `LOG_LEVEL`, `LOG_FORMAT` | `INFO` and `json` by default; `LOG_FORMAT=text` for plain logs |
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY` | Optional tracing of every agent run in LangSmith |
 
-```bash
-curl -N -X POST http://127.0.0.1:8000/api/agent/ask \
-  -H 'Content-Type: application/json' \
-  -d '{"question": "How did AAPL gross margin change from 2023 to 2025, and what risk factors were added?"}'
-```
+## MCP server
 
-The response is newline-delimited JSON: `start`, then `tool_call`, `tool_result`, `draft` and
-`verification` events, then `final` with the answer. Send `"stream": false` for the final result only.
-
-In the app, the **Multi-step Research Agent** panel sits below the Local Filing Q&A in the filing view. It shows each step as it runs, marks the answer as verified or not enough evidence, and its citation chips jump to the cited line when the source is the open filing.
-
-### Tracing
-
-Set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` and optionally `LANGSMITH_PROJECT` to trace every run
-(per-node latency, tool inputs and outputs, tokens) in LangSmith. No code changes are needed.
-
-### MCP server
-
-The same six tools are available read-only to assistants such as Claude Desktop or Cursor through the
-Model Context Protocol, over standard input and output. Add this to the client's MCP configuration
-(`claude_desktop_config.json` or `.cursor/mcp.json`):
+The seven tools are available read-only to Claude Desktop or Cursor. Add to `claude_desktop_config.json`
+or `.cursor/mcp.json`:
 
 ```json
 {
@@ -168,78 +210,56 @@ Model Context Protocol, over standard input and output. Add this to the client's
 }
 ```
 
-### Tests
+## Checks and tests
 
 ```bash
-cd backend
-pip install -r requirements-dev.txt
-python -m pytest -q
+cd backend && pip install -r requirements-dev.txt && make check
 ```
 
-Tests use two fictional companies in `backend/tests/fixtures/data` (regenerate with
-`python -m tests.fixtures.make_fixtures`) and a scripted chat model, so they need no network or API keys.
+`make check` runs the linter (`ruff`) and every test. Tests need no network or API keys: two fictional
+companies in `backend/tests/fixtures/data` (regenerate with `python -m tests.fixtures.make_fixtures`), a
+scripted chat model, and saved SEC responses replayed through the real routes, parser, database and tools.
 
-### Evaluation
-
-`backend/evals` compares three configurations on the same questions: today's RAG, a LangChain
-`create_agent` baseline with the same tools, and the custom graph.
+## Evaluation
 
 ```bash
-cd backend
-python -m evals.run_eval --config graph --store fixtures --questions evals/questions/fixture_questions.jsonl
-python -m evals.run_eval --config rag --store sec --questions evals/questions/multi_step.jsonl --split dev
-python -m evals.report evals/results/rag.json evals/results/baseline.json evals/results/graph.json
-python -m evals.check_regression evals/results/graph.json evals/baselines/graph.json --margin 0.05
+cd backend && python -m evals.bakeoff --models qwen3.5:4b,qwen3:4b
 ```
 
-`evals/questions/real_smoke.jsonl` has 9 labeled questions on Apple, Microsoft and NVIDIA (simple, multi-step
-and trick questions); the numeric answers come from the companies' XBRL data. Run it with
-`python -m evals.run_eval --config graph --store sec --questions evals/questions/real_smoke.jsonl --split all`.
-`evals/questions/multi_step_template.jsonl` shows the question format with real tickers; the expected
-answers are left empty to be labeled by hand. The question format and metrics are described in
-`evals/metrics.py`. Design choices are recorded in `docs/decisions/`.
+```bash
+python -m evals.run_eval --config planner --store sec --questions evals/questions/real_smoke.jsonl --split all
+```
 
-## Project Layout
+```bash
+python -m evals.risk_matching
+```
+
+- `evals.bakeoff`: accuracy, latency, model calls and memory per local model (Phase 0 of the plan).
+- `evals.run_eval`: one configuration (`rag`, `baseline`, `graph`, `planner`) over a question file;
+  `evals.report` prints the comparison table and `evals.check_regression` fails if accuracy drops.
+- `evals/questions/real_smoke.jsonl`: 9 labeled questions on Apple, Microsoft and NVIDIA.
+- `evals.risk_matching`: precision and recall of the risk factor matcher.
+
+## Documents
+
+- `docs/plans/m1-lightweight-plan.md`: the plan this work followed
+- `docs/decisions/`: design decisions with results
+- `docs/troubleshooting.md`: problems found, root causes, fixes and the tests that keep them fixed
+- `docs/problem-statement.md`: who it is for, what it measures, a three-minute demo script
+
+## Project layout
 
 ```text
 sec-dashboard/
 ├── backend/
-│   ├── app.py
-│   ├── sec_client.py
-│   ├── parser.py
-│   ├── rag.py
-│   ├── models.py
+│   ├── app.py, deps.py, logging_setup.py   # API, shared objects, structured logs
+│   ├── sec_client.py, parser.py, rag.py    # SEC access, parsing, single-pass Q&A
 │   ├── mcp_server.py
-│   ├── agent/          # tools, retriever adapter, LangGraph agent, verify step
-│   ├── evals/          # evaluation runner, metrics, question files
-│   ├── tests/
-│   └── routes/
-│       ├── agent.py
-│       └── filings.py
-├── frontend/
-│   └── src/
-│       ├── App.tsx
-│       ├── components/
-│       │   ├── FinancialTables.tsx
-│       │   ├── LocalQueryPanel.tsx
-│       │   ├── SectionReader.tsx
-│       │   └── ...
-│       └── services/
-│           └── api.ts
+│   ├── agent/      # tools, planner and deep graphs, verify, brief, text analysis, algorithms
+│   ├── db/         # SQLite schema migrations and queries
+│   ├── evals/      # evaluation runners, labeled questions and risk pairs
+│   ├── routes/     # filings, agent, companies
+│   └── tests/
+├── frontend/src/components/   # AgentPanel, CompanyBrief, LocalQueryPanel, ...
 └── docs/
-    └── decisions/
 ```
-
-## Configuration
-
-- `LOCAL_LLM_MODEL` controls the default answer model used by the backend.
-- `LOCAL_EMBED_MODEL` controls the embedding model used for dense retrieval.
-- `backend/sec_client.py` contains the SEC `User-Agent` string. Replace the placeholder with your own contact information for deployment.
-
-## Troubleshooting
-
-- If ticker search returns nothing, check the symbol spelling or try another ticker.
-- If the Q&A panel says it is falling back, make sure `ollama serve` is running and the model is pulled.
-- If the financial tables look stale after code changes, restart the backend and refresh the browser.
-- If a filing appears missing, the app may still be loading an archived EDGAR submission file in the background.
-

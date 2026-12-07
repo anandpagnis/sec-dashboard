@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .metrics import markdown_table
 
-NAMES = {"rag": "Today's RAG", "baseline": "create_agent baseline", "graph": "Custom graph"}
+NAMES = {"rag": "Today's RAG", "baseline": "create_agent baseline", "graph": "Custom graph (deep)",
+         "planner": "Plan, execute, write"}
 
 
 def main(paths: list[str]) -> None:

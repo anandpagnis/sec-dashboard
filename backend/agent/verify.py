@@ -16,7 +16,8 @@ No model is involved in any of these checks.
 import re
 import unicodedata
 from collections import defaultdict
-from typing import Iterable, Optional
+from collections.abc import Iterable
+from typing import Optional
 
 from langchain_core.messages import AnyMessage, ToolMessage
 

@@ -5,15 +5,13 @@ Set AGENT_FIXTURES_DIR to serve the saved test filings instead of live SEC data.
 See the README for Claude Desktop and Cursor configuration.
 """
 
-import os
-from pathlib import Path
 from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
+import deps
 from agent.schemas import Operand
-from agent.store import FixtureFilingStore, SECFilingStore
 from agent.toolkit import FilingToolkit, ToolOutput
 
 mcp = FastMCP("sec-filings")
@@ -24,8 +22,7 @@ _toolkit: Optional[FilingToolkit] = None
 def get_toolkit() -> FilingToolkit:
     global _toolkit
     if _toolkit is None:
-        fixtures = os.getenv("AGENT_FIXTURES_DIR")
-        _toolkit = FilingToolkit(FixtureFilingStore(Path(fixtures)) if fixtures else SECFilingStore())
+        _toolkit = deps.get_toolkit()  # SQLite cache in front of SEC data (or saved filings)
     return _toolkit
 
 
@@ -76,6 +73,14 @@ async def compare_periods(company: str, metric: str, periods: list[int], denomin
 async def compare_risk_factors(company: str, from_year: int, to_year: int) -> dict:
     """List risk factor headings added or removed between two of a company's 10-K filings."""
     return _result(await get_toolkit().compare_risk_factors(company, from_year, to_year))
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def query_financial_database(companies: list[str], sql: str) -> dict:
+    """Run one read-only SELECT over annual_facts(company, taxonomy, tag, unit, fiscal_year, period_start,
+    period_end, value, accession, form, filed, locator), each company's latest annual reported values.
+    companies: tickers to load first. Writes and other tables are rejected."""
+    return _result(await get_toolkit().query_database(companies, sql))
 
 
 if __name__ == "__main__":

@@ -1,9 +1,8 @@
 """Cases copied from real 10-K filings (Apple, Microsoft, NVIDIA) that the first version got wrong."""
 
+from agent.toolkit import _risk_blocks, match_risks, statement_score
 from models import FinancialTable
 from parser import FilingParser
-
-from agent.toolkit import _risk_blocks, match_risks, statement_score
 
 BODY = " ".join(["This paragraph explains the risk in detail with enough words to be a real paragraph."] * 5)
 BOILERPLATE = " Any of these events could materially adversely affect the Company's business, results of operations and financial condition."

@@ -1,0 +1,6 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "filing_agent": "./agent/studio.py:graph"
+  }
+}

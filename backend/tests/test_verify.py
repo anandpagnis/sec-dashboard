@@ -1,4 +1,3 @@
-import pytest
 from langchain_core.messages import ToolMessage
 
 from agent.schemas import AgentAnswer, Citation, Claim, Evidence, Operand

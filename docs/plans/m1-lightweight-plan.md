@@ -7,6 +7,19 @@ role asks for. Each phase is usable on its own.
 Out of scope on purpose: deployment, cloud platforms, Docker, Kubernetes, and pipelines that publish
 anything. The job lists them; this project will not show them.
 
+## Status
+
+| Phase | State |
+| --- | --- |
+| 0 Measure | Ready to run on your Mac: `python -m evals.bakeoff` (needs Ollama, which this cloud container cannot run) |
+| 1 Fit in memory | Built: memory profile, smaller prompts, history trimming, thinking off, one shared model, batched and saved embeddings, slimmer install |
+| 2 SQL data layer | Built: migrations, import pipeline, window-function queries, read-only query tool, disk cache |
+| 3 Plan, execute, write | Built: parallel steps, retry and cache policies, progress events, pausing to ask, support check, LangGraph Studio entry |
+| 4 Company Brief | Built and checked on real Apple and Microsoft data; Markdown export and print |
+| 5 Lightweight NLP | Built: risk matching measured at precision 0.96 and recall 0.93; change score; tone (needs the word list); embedding matching (threshold to calibrate on your Mac); reranker deferred until Phase 0 shows retrieval is the weak point |
+| 6 Engineering quality | Built: resource endpoints, error format, request IDs, JSON logs, health details, robust SEC client, hand-written algorithms, replay tests, `make check` |
+| 7 Show results | Problem statement, demo script, decision records; accuracy and latency numbers need the Phase 0 runs |
+
 ## The principle: compute in code, write with the model
 
 On an M1 the language model is the slow, memory-hungry part. Everything that code can do (fetching

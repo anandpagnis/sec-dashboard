@@ -100,6 +100,7 @@ def summarize(rows: list[dict]) -> dict[str, Any]:
     latencies = [r["latency_ms"] / 1000 for r in ok if r.get("latency_ms") is not None]
     costs = [r["cost_usd"] for r in ok if r.get("cost_usd") is not None]
     steps = [r["steps"] for r in ok if r.get("steps") is not None]
+    model_calls = [r["model_calls"] for r in ok if r.get("model_calls") is not None]
     return {
         "questions": len(rows),
         "errors": len(rows) - len(ok),
@@ -112,6 +113,7 @@ def summarize(rows: list[dict]) -> dict[str, Any]:
         "citation_validity_shown": citation_rate("citations_shown"),
         "top3_retrieval_error_rate": (1 - _rate(ok, "retrieval_top3_hit")) if _rate(ok, "retrieval_top3_hit") is not None else None,
         "mean_steps": mean(steps) if steps else None,
+        "mean_model_calls": mean(model_calls) if model_calls else None,
         "latency_p50_s": percentile(latencies, 50),
         "latency_p95_s": percentile(latencies, 95),
         "cost_per_question_usd": mean(costs) if costs else None,
@@ -133,13 +135,14 @@ def _fmt(value: Optional[float], kind: str) -> str:
 def markdown_table(summaries: dict[str, dict]) -> str:
     lines = [
         "| Configuration | Accuracy (simple) | Accuracy (multi-step) | Trick questions declined | "
-        "Citation validity (first draft) | Steps | p95 latency | Cost per question |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "Citation validity (first draft) | Steps | Model calls | p95 latency | Cost per question |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for name, s in summaries.items():
         lines.append(
             f"| {name} | {_fmt(s['accuracy_simple'], 'pct')} | {_fmt(s['accuracy_multi_step'], 'pct')} | "
             f"{_fmt(s['trick_decline_accuracy'], 'pct')} | {_fmt(s['citation_validity_first_draft'], 'pct')} | "
-            f"{_fmt(s['mean_steps'], 'n')} | {_fmt(s['latency_p95_s'], 's')} | {_fmt(s['cost_per_question_usd'], 'usd')} |"
+            f"{_fmt(s['mean_steps'], 'n')} | {_fmt(s.get('mean_model_calls'), 'n')} | {_fmt(s['latency_p95_s'], 's')} | "
+            f"{_fmt(s['cost_per_question_usd'], 'usd')} |"
         )
     return "\n".join(lines)

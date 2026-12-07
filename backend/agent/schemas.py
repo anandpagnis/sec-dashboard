@@ -6,8 +6,7 @@ The verify step trusts nothing except those evidence items.
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
-
+from pydantic import BaseModel, ConfigDict, Field
 
 # ---------------------------------------------------------------------------
 # Evidence: what a tool actually returned, with where it came from
@@ -97,6 +96,13 @@ class RatioResult(BaseModel):
     denominator: Operand
     accession: str = "computed"
     locator: str
+
+
+class QueryResult(BaseModel):
+    sql: str
+    columns: list[str]
+    rows: list[dict]
+    citable: bool = Field(description="True when rows include accession, locator and value, so they can be cited.")
 
 
 class PeriodValue(BaseModel):
@@ -206,6 +212,8 @@ class VerificationReport(BaseModel):
 
 
 class AgentResult(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())  # allows the field name "model_calls"
+
     status: Literal["answered", "not_enough_evidence"]
     answer: AgentAnswer = Field(description="Contains verified claims only.")
     verification: Optional[VerificationReport] = None
@@ -216,3 +224,7 @@ class AgentResult(BaseModel):
     output_tokens: int = 0
     estimated_cost_usd: Optional[float] = None
     stop_reason: Optional[str] = None
+    model_calls: int = 0
+    mode: str = "deep"
+    plan: Optional[list[dict]] = None
+    prompt_version: Optional[str] = None

@@ -1,0 +1,8 @@
+Word,Negative,Positive,Uncertainty,Litigious,Strong_Modal,Weak_Modal,Constraining
+LOSS,2009,0,0,0,0,0,0
+DECLINE,2009,0,0,0,0,0,0
+STRONG,0,2009,0,0,0,0,0
+UNCERTAIN,0,0,2009,0,0,0,0
+MAY,0,0,2009,0,0,2009,0
+LITIGATION,2009,0,0,2009,0,0,0
+MUST,0,0,0,0,2009,0,2009
