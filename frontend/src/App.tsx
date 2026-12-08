@@ -161,12 +161,7 @@ export default function App() {
           {/* Main content */}
           <main style={{ padding: '28px 32px', maxWidth: 1200 }}>
 
-            {activeTab === 'overview' && (
-              <>
-                <CompanyOverview company={company} />
-                <CompanyBrief key={company.cik} ticker={company.tickers[0]} />
-              </>
-            )}
+            {activeTab === 'overview' && <CompanyOverview company={company} />}
 
             {activeTab === 'filings' && (
               <div style={{ animation: 'fadeUp 0.25s ease' }}>
@@ -217,6 +212,13 @@ export default function App() {
                         ← Back to history
                       </button>
                     </div>
+
+                    {/* Company Brief for this filing: figures, what changed, recent activity */}
+                    <CompanyBrief
+                      key={detail.accession_number}
+                      ticker={detail.ticker}
+                      fiscalYear={detail.report_date ? Number(detail.report_date.slice(0, 4)) : undefined}
+                    />
 
                     {/* Financial highlights */}
                     <section style={{ marginBottom: 28 }}>

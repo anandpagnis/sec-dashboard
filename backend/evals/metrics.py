@@ -39,7 +39,10 @@ def number_found(text: str, expected: dict) -> bool:
             if n.is_percent and abs(abs(n.value) - abs(value)) <= (tol if tol is not None else DEFAULT_TOLERANCE["percent"]):
                 return True
         elif unit == "ratio":
-            if not n.is_percent and abs(abs(n.absolute) - abs(value)) <= (tol if tol is not None else DEFAULT_TOLERANCE["ratio"]):
+            allowed = tol if tol is not None else DEFAULT_TOLERANCE["ratio"]
+            if not n.is_percent and abs(abs(n.absolute) - abs(value)) <= allowed:
+                return True
+            if n.is_percent and abs(abs(n.value) / 100 - abs(value)) <= allowed:  # 0.908 written as 90.8%
                 return True
         else:
             allowed = tol if tol is not None else DEFAULT_USD_RELATIVE * abs(value)

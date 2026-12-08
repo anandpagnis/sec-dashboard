@@ -4,7 +4,7 @@ GET /api/companies/{ticker}/metrics?metric=revenue&years=2023,2024,2025[&denomin
 GET /api/companies/{ticker}/risk-changes[?from_year=2023&to_year=2025]
 GET /api/companies/{ticker}/section-change?section=mda[&from_year=&to_year=]
 GET /api/companies/{ticker}/facts[?tag=Revenues&limit=50&offset=0]      (paginated)
-GET /api/companies/{ticker}/brief[?summary=true]
+GET /api/companies/{ticker}/brief[?fiscal_year=2025&sections=core,changes,activity&summary=true]
 GET /api/companies/{ticker}/brief.md
 
 Errors share one format (see app.py): {"detail": "...", "error": {"code", "message", "request_id"}}.
@@ -93,7 +93,18 @@ async def facts(ticker: str, tag: Optional[str] = None, limit: int = Query(50, g
             "next_offset": offset + limit if offset + limit < total else None}
 
 
-async def _brief(ticker: str, summary: bool, kit: FilingToolkit) -> CompanyBrief:
+def _sections(raw: Optional[str]) -> tuple[str, ...]:
+    from agent.brief import SECTIONS
+
+    chosen = tuple(s.strip() for s in (raw or ",".join(SECTIONS)).split(",") if s.strip())
+    unknown = [s for s in chosen if s not in SECTIONS]
+    if unknown:
+        raise ToolInputError(f"Unknown brief section(s): {', '.join(unknown)}. Use {', '.join(SECTIONS)}.")
+    return chosen
+
+
+async def _brief(ticker: str, summary: bool, kit: FilingToolkit, fiscal_year: Optional[int] = None,
+                 sections: Optional[str] = None) -> CompanyBrief:
     from routes import filings
 
     model = None
@@ -105,17 +116,21 @@ async def _brief(ticker: str, summary: bool, kit: FilingToolkit) -> CompanyBrief
     async def fetch(url: str) -> str:
         return (await filings.sec._get(url)).text
 
-    return await build_brief(kit, ticker, model=model, fetch=fetch, frames_client=filings.sec)
+    return await build_brief(kit, ticker, model=model, fetch=fetch, frames_client=filings.sec,
+                             fiscal_year=fiscal_year, sections=_sections(sections))
 
 
 @router.get("/{ticker}/brief", response_model=CompanyBrief)
-async def brief(ticker: str, summary: bool = False, kit: FilingToolkit = Depends(toolkit)):
-    """A one-page snapshot. `summary=true` adds a model-written summary that passed the citation check."""
-    return await _brief(ticker, summary, kit)
+async def brief(ticker: str, summary: bool = False, fiscal_year: Optional[int] = None, sections: Optional[str] = None,
+                kit: FilingToolkit = Depends(toolkit)):
+    """A one-page snapshot of the 10-K for `fiscal_year` (default: latest). Ask for `sections=core` first for
+    the fast figures, then `sections=changes,activity`. `summary=true` adds a checked model summary."""
+    return await _brief(ticker, summary, kit, fiscal_year, sections)
 
 
 @router.get("/{ticker}/brief.md", response_class=PlainTextResponse)
-async def brief_markdown(ticker: str, summary: bool = False, kit: FilingToolkit = Depends(toolkit)):
-    content = brief_to_markdown(await _brief(ticker, summary, kit))
+async def brief_markdown(ticker: str, summary: bool = False, fiscal_year: Optional[int] = None,
+                         kit: FilingToolkit = Depends(toolkit)):
+    content = brief_to_markdown(await _brief(ticker, summary, kit, fiscal_year))
     return PlainTextResponse(content, media_type="text/markdown",
                              headers={"Content-Disposition": f'attachment; filename="{ticker.upper()}-brief.md"'})

@@ -4,7 +4,8 @@ Rules (from the design):
 1. Every claim cites at least one source, and every cited source is something a tool
    returned in this conversation (matched on accession number and locator).
 2. Every quote appears verbatim in the text that source returned, after whitespace
-   and quote-mark normalization.
+   and quote-mark normalization (a quote shortened with "..." must match part by part, in order).
+   Figures have no text, so citations of figures are checked through the numbers in the claim.
 3. Every number in a claim matches a value in the sources that claim cites, either
    a value a tool returned or the output of compute_ratio or compare_periods.
    Numbers in the summary must match a value in some cited source.
@@ -52,10 +53,37 @@ class EvidenceIndex:
             self.by_key[(item.accession.strip(), item.locator.strip())].append(item)
 
     def get(self, accession: str, locator: str) -> list[Evidence]:
-        return self.by_key.get((accession.strip(), locator.strip()), [])
+        accession, locator = accession.strip(), locator.strip()
+        found = self.by_key.get((accession, locator), [])
+        if not found and accession == "computed" and not locator.startswith("computed:"):
+            found = self.by_key.get((accession, f"computed:{locator}"), [])  # models often drop the repeated prefix
+        return found
 
     def operand_supported(self, accession: str, locator: str, value: float) -> bool:
         return any(values_equal(value, item.values) for item in self.get(accession, locator))
+
+
+_ELLIPSIS = re.compile(r"\.\.\.|…")
+_WRAPPING_QUOTES = "\"'“”‘’"
+
+
+def quote_matches(quote: str, text: str) -> bool:
+    """True when the quote appears word for word in the text, after whitespace and quote-mark normalization.
+
+    A quote shortened with an ellipsis ("first part ... last part") matches when every part appears in
+    the text, in order. The parts must add up to at least 10 characters, so "..." alone proves nothing.
+    """
+    fragments = [normalize_text(f).strip(_WRAPPING_QUOTES + " ") for f in _ELLIPSIS.split(normalize_text(quote).strip(_WRAPPING_QUOTES))]
+    fragments = [f for f in fragments if f]
+    if sum(len(f) for f in fragments) < 10:
+        return False
+    haystack, position = normalize_text(text), 0
+    for fragment in fragments:
+        found = haystack.find(fragment, position)
+        if found < 0:
+            return False
+        position = found + len(fragment)
+    return True
 
 
 def _check_citation(c: Citation, index: EvidenceIndex) -> tuple[Optional[str], list[Evidence]]:
@@ -69,14 +97,13 @@ def _check_citation(c: Citation, index: EvidenceIndex) -> tuple[Optional[str], l
             if bad:
                 names = ", ".join(f"{i.value} from {i.accession} {i.locator}" for i in bad)
                 return f"cites {where}, which was computed from inputs no tool returned ({names})", []
-    if c.quote is None and c.value is None:
+    textual = any(item.text for item in items)
+    # Figures (XBRL values, computed results) have no text to quote: the numbers in the claim are checked
+    # against them instead (see verify_answer), so a citation of a figure needs no quote or value of its own.
+    if textual and c.quote is None and c.value is None:
         return f"citation {where} has neither a quote nor a value", []
-    if c.quote is not None:
-        quote = normalize_text(c.quote)
-        if not quote:
-            return f"citation {where} has an empty quote", []
-        if not any(quote in normalize_text(item.text or "") for item in items):
-            return f"quote not found verbatim in {where}: \"{c.quote[:120]}\"", []
+    if textual and c.quote is not None and not any(quote_matches(c.quote, item.text or "") for item in items):
+        return f"quote not found verbatim in {where}: \"{c.quote[:120]}\"", []
     if c.value is not None and not any(values_equal(c.value, item.values) for item in items):
         return f"value {c.value} is not a value {where} returned", []
     return None, items

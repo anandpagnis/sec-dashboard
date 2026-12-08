@@ -2,7 +2,8 @@ import pytest
 
 from agent.llm import AgentConfig, chat_model_from_env, default_chat_model_name, memory_profile
 
-ENV = ("AGENT_MODEL", "AGENT_OLLAMA_NUM_CTX", "AGENT_OLLAMA_REASONING", "AGENT_STRUCTURED_METHOD", "AGENT_MEMORY_GB")
+ENV = ("AGENT_MODEL", "AGENT_OLLAMA_NUM_CTX", "AGENT_OLLAMA_REASONING", "AGENT_STRUCTURED_METHOD", "AGENT_MEMORY_GB",
+       "GROQ_API_KEY", "AGENT_REASONING_EFFORT", "AGENT_BASE_URL")
 
 
 @pytest.fixture(autouse=True)
@@ -39,8 +40,27 @@ def test_ollama_options_can_be_changed(monkeypatch):
     assert default_chat_model_name() == "llama3.1:8b"
 
 
-def test_hosted_providers_need_a_model_name(monkeypatch):
-    monkeypatch.setenv("AGENT_PROVIDER", "groq")
+def test_hosted_providers_without_a_default_need_a_model_name(monkeypatch):
+    monkeypatch.setenv("AGENT_PROVIDER", "anthropic")
     with pytest.raises(RuntimeError, match="AGENT_MODEL"):
         chat_model_from_env()
     assert AgentConfig.from_env().max_history_tokens is None
+
+
+def test_groq_key_switches_to_the_remote_open_model(monkeypatch):
+    from agent.llm import is_local
+
+    monkeypatch.delenv("AGENT_PROVIDER", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    model = chat_model_from_env()
+    assert type(model).__name__ == "ChatGroq" and model.model_name == "openai/gpt-oss-120b"
+    assert model.reasoning_effort == "low" and model.max_retries == 3 and model.temperature < 1e-6  # Groq rejects exactly 0
+    assert not is_local() and default_chat_model_name() == "openai/gpt-oss-120b"
+    config = AgentConfig.from_env()
+    assert config.structured_method == "function_calling" and config.max_history_tokens is None
+
+
+def test_without_a_groq_key_the_local_model_is_used(monkeypatch):
+    monkeypatch.delenv("AGENT_PROVIDER", raising=False)
+    monkeypatch.setenv("AGENT_MEMORY_GB", "8")
+    assert type(chat_model_from_env()).__name__ == "ChatOllama"

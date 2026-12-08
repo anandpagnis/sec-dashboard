@@ -119,7 +119,9 @@ async def main(args: argparse.Namespace) -> None:
     runner = Runner(args.config, store, FilingRAG(SECClient()), AgentConfig.from_env())
     questions = load_questions(args.questions, args.split)
     rows = []
-    for q in questions:
+    for n, q in enumerate(questions):
+        if n and args.pause:
+            await asyncio.sleep(args.pause)  # stay under a free tier's per-minute token limit
         row = await runner.run(q)
         rows.append(row)
         status = row.get("error") or ("correct" if row.get("correct") else "unscored" if not row.get("scored") else "wrong")
@@ -141,6 +143,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--store", choices=["fixtures", "sec"], default="sec")
     parser.add_argument("--fixtures", type=Path, default=FIXTURES)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--pause", type=float, default=0, help="seconds to wait between questions (free-tier rate limits)")
     return parser.parse_args(argv)
 
 

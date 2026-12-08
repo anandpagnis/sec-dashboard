@@ -1,5 +1,7 @@
 """Plan, execute, write: control flow with a scripted model and real tools on the test companies."""
 
+import json
+
 import httpx
 import pytest
 
@@ -54,7 +56,7 @@ async def test_plan_execute_write_uses_three_model_calls(store, rag, margin_loca
     assert result.model_calls == 3 and len(model.calls) == 3
     assert result.tool_rounds == 2 and [s["action"] for s in result.plan] == ["ratio_trend", "risk_changes"]
     facts = str(model.calls[1][-1].content)
-    assert "Research results" in facts and "[1] ratio_trend ACME" in facts and "[2] risk_changes ACME" in facts
+    assert "Research results" in facts and "Step 1 (ratio trend for ACME)" in facts and "Step 2 (risk changes for ACME)" in facts
 
 
 async def test_empty_years_default_to_the_latest_three(store, rag):
@@ -187,3 +189,20 @@ def test_studio_graph_builds_without_network(monkeypatch):
     monkeypatch.setenv("AGENT_PROVIDER", "ollama")
     studio = importlib.import_module("agent.studio")
     assert {"plan", "execute", "write", "verify", "check_support"} <= set(studio.graph.get_graph().nodes)
+
+
+async def test_writer_always_sees_citation_labels_even_for_long_results(store, rag, margin_locator):
+    from agent.planner import compact_result
+
+    out = await svc_toolkit(store, rag).compare_periods("ACME", "gross_profit", [2021, 2022, 2023, 2024, 2025], "revenue")
+    compact = compact_result(out.result)
+    assert compact["cite_computed_values_with"]["locator"].startswith("computed:compare:")
+    text = json.dumps(compact)
+    assert text.index("cite_computed_values_with") < text.index("periods")  # labels come first, so a cut cannot drop them
+    assert all(p["numerator"]["locator"].startswith("xbrl:") for p in compact["periods"])
+
+
+def svc_toolkit(store, rag):
+    from agent.toolkit import FilingToolkit
+
+    return FilingToolkit(store, rag)

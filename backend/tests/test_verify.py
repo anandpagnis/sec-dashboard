@@ -74,9 +74,31 @@ def test_claim_without_citation_fails():
     assert not report.passed and report.failures[0].reasons == ["the claim has no citation"]
 
 
-def test_citation_needs_a_quote_or_a_value():
-    report = verify_answer(answer(Claim(text="Revenue grew.", citations=[cite(REVENUE)])), EVIDENCE)
-    assert not report.passed
+def test_text_citations_need_a_quote_or_a_value():
+    report = verify_answer(answer(Claim(text="Margins expanded.", citations=[cite(PASSAGE)])), EVIDENCE)
+    assert not report.passed and "neither a quote nor a value" in report.failures[0].reasons[0]
+
+
+def test_figure_citations_are_checked_through_the_claims_numbers():
+    ok = verify_answer(answer(Claim(text="Net sales were $12.4 billion.", citations=[cite(REVENUE)])), EVIDENCE)
+    assert ok.passed, ok.failures
+    wrong = verify_answer(answer(Claim(text="Net sales were $14.4 billion.", citations=[cite(REVENUE)])), EVIDENCE)
+    assert not wrong.passed and "$14.4 billion" in wrong.failures[0].reasons[0]
+    # A "quote" of a figure (as models sometimes give) is not text, so the numbers decide.
+    quoted = verify_answer(answer(Claim(text="Net sales were $12.4 billion.",
+                                        citations=[cite(REVENUE, quote='"revenue=1.24e+10"')])), EVIDENCE)
+    assert quoted.passed, quoted.failures
+
+
+def test_quotes_shortened_with_an_ellipsis_match_part_by_part():
+    good = verify_answer(answer(Claim(text="Mix drove margins.", citations=[
+        cite(PASSAGE, quote="“Gross margin percentage was 44.0% in 2025… reflected the Company's product mix”")])), EVIDENCE)
+    assert good.passed, good.failures
+    out_of_order = verify_answer(answer(Claim(text="Mix drove margins.", citations=[
+        cite(PASSAGE, quote="reflected the Company's product mix ... Gross margin percentage was 44.0%")])), EVIDENCE)
+    assert not out_of_order.passed
+    too_short = verify_answer(answer(Claim(text="Mix drove margins.", citations=[cite(PASSAGE, quote="... the ...")])), EVIDENCE)
+    assert not too_short.passed
 
 
 def test_quote_matching_normalizes_whitespace_and_quote_marks():
@@ -132,3 +154,9 @@ def test_feedback_names_the_bad_claims():
     report = verify_answer(answer(Claim(text="Net sales were $13.1 billion.", citations=[cite(REVENUE, value=12_400_000_000)])), EVIDENCE)
     text = feedback_message(report)
     assert "Claim 1" in text and "$13.1 billion" in text
+
+
+def test_computed_locator_without_its_repeated_prefix_is_accepted():
+    computed = Evidence(accession="computed", locator="computed:brief:abc12345", kind="computed", values=[0.44])
+    claim = Claim(text="Gross margin was 44.0%.", citations=[Citation(accession="computed", section_or_tag="brief:abc12345")])
+    assert verify_answer(answer(claim), [computed]).passed

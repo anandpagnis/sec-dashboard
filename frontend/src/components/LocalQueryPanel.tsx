@@ -57,7 +57,7 @@ export default function LocalQueryPanel({ filing }: Props) {
             Local Filing Q&A
           </h3>
           <p style={{ fontSize: 12, color: 'var(--text3)' }}>
-            Hybrid SEC RAG with structural retrieval, reranking, and local Ollama generation.
+            Hybrid SEC RAG with structural retrieval and reranking; answers from the configured model (Groq or local Ollama).
           </p>
         </div>
         {answer && (
@@ -69,7 +69,7 @@ export default function LocalQueryPanel({ filing }: Props) {
             padding: '3px 8px',
             whiteSpace: 'nowrap',
           }}>
-            {answer.used_local_llm ? `Local LLM: ${answer.model}` : 'Fallback search'}
+            {answer.used_local_llm ? `Model: ${answer.model}` : 'Fallback search'}
           </span>
         )}
       </div>

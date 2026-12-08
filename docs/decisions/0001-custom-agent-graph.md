@@ -59,6 +59,20 @@ Ollama model or note the difference next to the numbers.
 | Custom graph (deep mode) | TBD | TBD | TBD | TBD | TBD |
 | Plan, execute, write (default) | TBD | TBD | TBD | TBD | TBD |
 
+**Measured, December 2026** (plan, execute, write only; Groq free tier, `openai/gpt-oss-120b`, live SEC data,
+`evals/questions/real_smoke.jsonl`: 9 questions, 3 simple, 4 multi-step, 2 trick questions):
+
+| Run | Simple | Multi-step | Trick questions declined | Citation validity (first draft) | Median | 95th percentile | Model calls |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| After the fixes in `docs/troubleshooting.md` | 100% | 100% | 100% | 100% | 1.7 s | 4.8 s | 2.2 |
+| Final code, repeated | 100% | 75% | 100% | 100% | 2.7 s | 6.5 s | 2.2 |
+
+These are development results: the same questions were used to find the bugs listed in
+`docs/troubleshooting.md`, and the scorer was changed once after seeing results (a ratio written as a
+percent). The one miss in the repeated run gave Apple's gross margin change correctly (up 2.58 points,
+every citation verified) but not the two levels the label asks for; it is left as a miss. The other three
+configurations have not been run on this set yet, and held-out questions are still to be written.
+
 Citation validity is measured on the first draft. The custom graph only shows claims that passed
 verification, so its shown answers are valid by construction; the first-draft rate and the
 not-enough-evidence rate are the honest measures.

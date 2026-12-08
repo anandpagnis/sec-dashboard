@@ -1,8 +1,9 @@
+import re
 from datetime import date
 
 import pytest
 
-from agent.brief import brief_to_markdown, build_brief, parse_form4, recent_events
+from agent.brief import brief_facts, brief_to_markdown, build_brief, parse_form4, recent_events
 
 from .conftest import ACME
 from .fakes import ScriptedChatModel, final_answer
@@ -48,7 +49,8 @@ async def test_brief_builds_every_section_without_the_model(sql_toolkit):
     assert years[2025]["revenue_source"] == {"accession": ACME[2025], "locator": "xbrl:us-gaap:Revenues:FY2025"}
     assert brief.quarters[0]["value"] == 3_100_000_000
     assert brief.size_rank["position"] == 4 and brief.size_rank["total"] == 6
-    assert len(brief.risk_changes["added"]) == 2
+    assert (brief.risk_changes["from_year"], brief.risk_changes["to_year"]) == (2024, 2025)  # against last year's 10-K
+    assert len(brief.risk_changes["added"]) == 1 and "artificial intelligence" in brief.risk_changes["added"][0]["heading"]
     assert 0 < brief.section_changes["risk_factors"]["change_score"] < 1
     assert brief.events[0]["items"][0]["description"] == "Results of operations (earnings release)"
     assert brief.insiders["filings_last_90_days"] == 3
@@ -64,7 +66,43 @@ async def test_brief_summary_passes_the_citation_check(sql_toolkit):
     assert brief.summary_verification.passed and brief.summary.claims[0].text == claim["text"]
     assert "Revenue | 2025" not in brief_to_markdown(brief)  # sanity: table rows are formatted
     facts = str(model.calls[0][-1].content)
-    assert "FY2025:" in facts and "xbrl:us-gaap:Revenues:FY2025" in facts
+    assert "] FY2025 revenue: $12,400,000,000" in facts and "[F1]" in facts
+
+
+def _fact_claims(facts: str, write) -> list[dict]:
+    """One claim per figure fact, citing it by ID the way the prompt asks; write(shown) gives the claim's number."""
+    found = re.findall(r"\[(F\d+)\] FY(\d{4}) ([a-z ]+): (\S+)", facts)
+    return [{"text": f"In fiscal {year} the {label} was {write(shown)}.",
+             "citations": [{"accession": "fact", "section_or_tag": key, "value": 0.123}]}  # a stray value is ignored
+            for key, year, label, shown in found]
+
+
+async def test_summary_cites_facts_by_id_and_may_round(sql_toolkit):
+    """Live models shortened long XBRL tag names and wrote ratios as percents; citing an ID avoids both."""
+    plain = await build_brief(sql_toolkit, "ACME", today=TODAY, sections=("core",))
+    facts, sources = brief_facts(plain)
+    assert sources["F1"]["locator"].startswith("xbrl:") and "%" in facts
+
+    def rounded(shown: str) -> str:  # $12,400,000,000 -> $12.4 billion; 44.00% -> 44.0%; 1.25 stays
+        if shown.startswith("$"):
+            return f"${float(shown[1:].replace(',', '')) / 1e9:.1f} billion"
+        return f"{float(shown[:-1]):.1f}%" if shown.endswith("%") else shown
+
+    claims = _fact_claims(facts, rounded)
+    model = ScriptedChatModel(replies=[final_answer("A summary of the figures.", claims)])
+    brief = await build_brief(sql_toolkit, "ACME", model=model, today=TODAY, sections=("core",))
+    assert brief.summary_verification.passed, brief.summary_verification.failures
+    first = brief.summary.claims[0].citations[0]
+    assert (first.accession, first.section_or_tag, first.value) == (sources["F1"]["accession"], sources["F1"]["locator"], None)
+
+
+async def test_summary_with_a_wrong_number_still_fails(sql_toolkit):
+    plain = await build_brief(sql_toolkit, "ACME", today=TODAY, sections=("core",))
+    facts, _ = brief_facts(plain)
+    claims = _fact_claims(facts, lambda shown: "$99.9 billion")
+    model = ScriptedChatModel(replies=[final_answer("A summary of the figures.", claims)])
+    brief = await build_brief(sql_toolkit, "ACME", model=model, today=TODAY, sections=("core",))
+    assert not brief.summary_verification.passed and brief.summary.claims == []
 
 
 async def test_brief_withholds_a_summary_that_fails_the_check(sql_toolkit):
@@ -79,7 +117,7 @@ async def test_brief_withholds_a_summary_that_fails_the_check(sql_toolkit):
 async def test_markdown_export(sql_toolkit):
     md = brief_to_markdown(await build_brief(sql_toolkit, "GLBX", today=TODAY))
     assert md.startswith("# Globex Industrial Corp. (GLBX)")
-    assert "| 2025 | $22.1 billion | 5.0% |" in md and "## Risk factors, fiscal 2023 to 2025" in md
+    assert "| 2025 | $22.1 billion | 5.0% |" in md and "## Risk factors, fiscal 2024 to 2025" in md
     assert "not investment advice" in md
 
 
@@ -102,3 +140,18 @@ async def test_size_rank_uses_the_fuller_year_and_reuses_stored_frames(sql_toolk
     asked = len(frames.requests)
     await build_brief(sql_toolkit, "ACME", frames_client=frames, today=TODAY)
     assert len(frames.requests) == asked  # second brief reads frames from the database
+
+
+async def test_brief_is_anchored_to_the_opened_filing(sql_toolkit):
+    brief = await build_brief(sql_toolkit, "ACME", fiscal_year=2024, today=TODAY)
+    assert brief.trends[-1]["fiscal_year"] == 2024
+    assert (brief.risk_changes["from_year"], brief.risk_changes["to_year"]) == (2023, 2024)
+
+
+async def test_sections_can_be_requested_separately(sql_toolkit, sql_store):
+    core = await build_brief(sql_toolkit, "ACME", sections=("core",), today=TODAY)
+    assert core.trends and core.risk_changes is None and core.events == []
+    calls_before = list(sql_store.inner.calls)
+    rest = await build_brief(sql_toolkit, "ACME", sections=("changes", "activity"), today=TODAY)
+    assert rest.trends == [] and rest.risk_changes and rest.events
+    assert not any(c[0] == "facts" for c in sql_store.inner.calls[len(calls_before):])  # figures were not fetched again

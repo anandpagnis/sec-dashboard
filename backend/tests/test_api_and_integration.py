@@ -193,3 +193,59 @@ async def test_end_to_end_from_sec_responses_to_tools(replayed_sec, rag, tmp_pat
     await fresh.get_xbrl_metric("ACME", "net_income", 2024)
     await fresh.search_filing("ACME", "competition", 2025)
     assert len(replayed_sec) == requests_so_far  # a new process reads everything from the database
+
+
+def test_brief_sections_and_year_through_the_api(client, monkeypatch):
+    monkeypatch.setattr(filings, "sec", OfflineSECClient())
+    core = client.get("/api/companies/ACME/brief", params={"sections": "core", "fiscal_year": 2024}).json()
+    assert core["trends"][-1]["fiscal_year"] == 2024 and core["risk_changes"] is None
+    rest = client.get("/api/companies/ACME/brief", params={"sections": "changes,activity", "fiscal_year": 2024}).json()
+    assert rest["risk_changes"]["to_year"] == 2024 and rest["trends"] == []
+    assert client.get("/api/companies/ACME/brief", params={"sections": "everything"}).status_code == 400
+
+
+async def test_opened_filings_are_saved_and_reused(replayed_sec):
+    import deps
+
+    deps.reset()
+    first = await filings.get_filing_detail("9990001", ACME[2025], ticker="ACME")
+    downloads = len(replayed_sec)
+    again = await filings.get_filing_detail("9990001", ACME[2025], ticker="ACME")
+    assert again == first and len(replayed_sec) == downloads  # no new requests: read from the database
+    deps.reset()
+
+
+async def test_archived_submission_files_are_fetched_once_and_only_when_needed(monkeypatch):
+    """Archived submission files never change: fetch each once, and skip them when the filing is recent."""
+    def block(accession, year):
+        return {"form": ["10-K"], "filingDate": [f"{year + 1}-02-01"], "reportDate": [f"{year}-12-31"],
+                "accessionNumber": [accession], "primaryDocument": [f"doc{year}.htm"],
+                "primaryDocDescription": ["10-K"], "size": [1]}
+
+    archived = {f"CIK0000000042-submissions-00{i}.json": block(f"0000000042-0{i}-000001", 2010 + i) for i in (1, 2)}
+    submissions = {"cik": "42", "name": "Busy Bank", "tickers": ["BUSY"], "exchanges": [], "fiscalYearEnd": "1231",
+                   "filings": {"recent": block("0000000042-25-000001", 2024), "files": [{"name": n} for n in archived]}}
+    served = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        served.append(url.rsplit("/", 1)[-1])
+        if url.endswith("/files/company_tickers.json"):
+            return httpx.Response(200, json={"0": {"cik_str": 42, "ticker": "BUSY", "title": "Busy Bank"}})
+        if url.endswith("/submissions/CIK0000000042.json"):
+            return httpx.Response(200, json=submissions)
+        name = url.rsplit("/", 1)[-1]
+        return httpx.Response(200, json=archived[name]) if name in archived else httpx.Response(404)
+
+    monkeypatch.setattr(filings, "sec", SECClient(transport=httpx.MockTransport(handler), limiter=TokenBucket(rate=1000)))
+    monkeypatch.setattr(filings, "_ticker_map", {})
+    monkeypatch.setattr(filings, "_archived_records", {})
+
+    info = await filings.search_company("BUSY")
+    assert sorted(f.report_date[:4] for f in info.filings_10k) == ["2011", "2012", "2024"]
+    await filings.search_company("BUSY")
+    assert sum(name in archived for name in served) == 2  # each archived file once, across both searches
+
+    served.clear()
+    record = await filings._find_filing_record("42", submissions, "0000000042-25-000001")
+    assert record.primary_document == "doc2024.htm" and served == []  # a recent filing needs no archived files

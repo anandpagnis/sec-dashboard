@@ -114,10 +114,10 @@ async def root():
 @app.get("/health")
 async def health():
     """Whether the model server answers, database size, and how often the cache saved an SEC request."""
-    from agent.llm import default_chat_model_name
+    from agent.llm import default_chat_model_name, provider_name
     from sec_client import ollama_base_url
 
-    provider = os.getenv("AGENT_PROVIDER", "ollama")
+    provider = provider_name()
     reachable = None
     if provider == "ollama":
         try:
@@ -129,7 +129,8 @@ async def health():
     lookups = store.hits + store.misses
     return {
         "status": "healthy",
-        "model": {"provider": provider, "name": default_chat_model_name(), "reachable": reachable},
+        "model": {"provider": provider, "name": default_chat_model_name(), "reachable": reachable,
+                  "api_key_set": bool(os.getenv("GROQ_API_KEY")) if provider == "groq" else None},
         "database": {"path": str(deps.get_database().path), "size_bytes": deps.get_database().size_bytes()},
         "cache": {"hits": store.hits, "misses": store.misses, "hit_rate": round(store.hits / lookups, 3) if lookups else None},
     }

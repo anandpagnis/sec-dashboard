@@ -123,6 +123,11 @@ class Database:
             ).fetchone()
         return FilingDetail.model_validate_json(row["payload"]) if row else None
 
+    def load_filing_by_accession(self, accession: str) -> Optional[FilingDetail]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT payload FROM filings WHERE accession = ?", (accession,)).fetchone()
+        return FilingDetail.model_validate_json(row["payload"]) if row else None
+
     # -- facts: import ---------------------------------------------------------
 
     def facts_fresh(self, cik: str, max_age_hours: float = 24) -> bool:

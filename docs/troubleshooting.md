@@ -93,3 +93,58 @@ test that keeps it fixed. Start here when something looks wrong.
 - **Root cause:** the pause payload's own `type` field overwrote the event type when merged.
 - **Fix:** the event type is applied last (`agent/service.py::events_for`).
 - **Test:** `tests/test_planner.py::test_unknown_company_pauses_to_ask_then_resumes`.
+
+## Found while switching to a remote model (December 2026)
+
+These came up when the app first ran on Groq's `openai/gpt-oss-120b` with real SEC data.
+
+### The laptop froze while building a brief
+- **Symptom:** "Build brief" took minutes on an M1 MacBook Air and the whole machine stopped responding.
+- **Root cause:** a local Ollama model (plus the embedding model) competing with the browser for memory.
+  The brief's figures need no model at all; only its optional summary does.
+- **Fix:** with `GROQ_API_KEY` set the app uses Groq's free tier (`agent/llm.py::_provider`), and
+  `LOCAL_EMBED_MODEL=none` skips local embeddings. The brief now loads by itself inside the filing view
+  in two parallel requests, and the summary is a separate button.
+
+### Step results lost their citation labels
+- **Symptom:** for large companies the agent cited locators that do not exist, such as `ratio_trend:AAPL`.
+- **Root cause:** step results were cut at 2,500 characters, and the labels came after the long data.
+- **Fix:** `agent/planner.py::compact_result` puts labels first; the limit is 6,000 characters.
+- **Test:** `tests/test_planner.py` (compact results put labels first).
+
+### Live models quoted numbers, shortened quotes and dropped prefixes
+- **Symptom:** correct answers failed the check: quotes of JSON fields for figures, quotes shortened with
+  "...", and computed locators written without their `computed:` prefix.
+- **Fix:** only text sources need a quote (`agent/verify.py::_check_citation`); a quote with "..." matches
+  when its parts appear in order (`quote_matches`); `EvidenceIndex.get` retries with the prefix.
+- **Test:** `tests/test_verify.py`.
+
+### The brief summary failed the check on correct numbers
+- **Symptom:** NVIDIA and Apple summaries were withheld although their numbers were right.
+- **Root causes:** the facts showed ratios to 4 decimals while the check compares against the exact ratio;
+  the model shortened the XBRL tag `RevenueFromContractWithCustomerExcludingAssessedTax`; it wrote margins
+  as 44.1 instead of 0.441; and with margins shown as 34.15% it rounded again to 34.2% (the value is 34.146%).
+- **Fix:** each fact gets a short ID (F1, F2, ...) that the model cites; the app swaps in the real source
+  before the check (`agent/brief.py::resolve_fact_ids`). Numbers in the claim text are still checked
+  against the cited source. Margins are shown to one decimal.
+- **Result:** summaries for NVIDIA, Apple, Microsoft, JPMorgan, Amazon and Tesla all passed; one Amazon
+  run invented a risk factor and that claim was withheld, which is the check working.
+- **Test:** `tests/test_brief.py::test_summary_cites_facts_by_id_and_may_round` and `::test_summary_with_a_wrong_number_still_fails`.
+
+### Opening a JPMorgan filing took over a minute
+- **Root causes:** its 10-K history spans 72 archived SEC index files, fetched one at a time on every
+  filing opened; the 12 MB 10-K was parsed twice; BeautifulSoup searches by a list of tag names cost about
+  0.6 s each on that document; and the section finder rescanned the text for each of 43 repeated
+  "Management's Discussion and Analysis" page headers.
+- **Fix:** archived index files are fetched in parallel within the rate limit and kept for the server run,
+  and skipped when the filing is in the recent list (`routes/filings.py`); one parse serves text and tables
+  (`parser.py::FilingParser.parse_filing`), in a worker thread; tag searches walk the tree once; end
+  matches are found once and looked up by position.
+- **Result:** parser output is identical on JPMorgan, NVIDIA, Apple and Microsoft 10-Ks and 2 to 3.6 times
+  faster; JPMorgan's first open went from over a minute to about 20 s, 10 s of it listing the archived files.
+- **Test:** `tests/test_api_and_integration.py::test_archived_submission_files_are_fetched_once_and_only_when_needed`.
+
+### A correct ratio was scored wrong
+- **Symptom:** the evaluation marked "liabilities to equity was 90.8%" wrong for an expected 0.908.
+- **Fix:** the scorer accepts a ratio written as a percent (`evals/metrics.py::number_found`). This scorer
+  change was made after seeing the results, so the run it affected is reported as a development result.

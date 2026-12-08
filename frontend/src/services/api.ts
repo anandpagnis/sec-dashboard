@@ -260,7 +260,11 @@ export interface CompanyBriefData {
   notes: string[]
 }
 
-export const getCompanyBrief = (ticker: string, summary = false) =>
-  api.get<CompanyBriefData>(`/companies/${encodeURIComponent(ticker)}/brief`, { params: { summary }, timeout: 300000 }).then(r => r.data)
+export const getCompanyBrief = (ticker: string, options: { fiscalYear?: number; sections?: string; summary?: boolean } = {}) =>
+  api.get<CompanyBriefData>(`/companies/${encodeURIComponent(ticker)}/brief`, {
+    params: { fiscal_year: options.fiscalYear, sections: options.sections, summary: options.summary || false },
+    timeout: 120000,
+  }).then(r => r.data)
 
-export const briefMarkdownUrl = (ticker: string) => `/api/companies/${encodeURIComponent(ticker)}/brief.md`
+export const briefMarkdownUrl = (ticker: string, fiscalYear?: number) =>
+  `/api/companies/${encodeURIComponent(ticker)}/brief.md${fiscalYear ? `?fiscal_year=${fiscalYear}` : ''}`

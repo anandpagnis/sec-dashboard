@@ -1,3 +1,4 @@
+import bisect
 import re
 from bs4 import BeautifulSoup
 from datetime import date
@@ -234,24 +235,63 @@ def extract_table_title(table):
 
     return "Financial Table"
 
+_REMOVED_TAGS = {"script", "style", "meta", "link", "ix:header", "ix:hidden"}
+_UNWRAPPED_TAGS = {"ix:nonnumeric", "ix:nonfraction"}
+_BLOCK_TAGS = {"p", "div", "tr", "table", "h1", "h2", "h3", "h4"}
+_PAGE_REF = re.compile(r'\bpage[s]?\s+\d+\b', re.IGNORECASE)
+_WORD = re.compile(r'\b[A-Za-z][A-Za-z\-]{2,}\b')
+
+
+def _tags_named(root, names: set[str]) -> list:
+    """Descendant tags whose name is in `names`, in document order.
+
+    One plain walk with a set lookup. BeautifulSoup's find_all(list_of_names) does the same job with
+    slow per-element matching: about 0.6 s per call on a 12 MB filing, against 0.02 s for this.
+    """
+    return [tag for tag in root.find_all(True) if tag.name in names]
+
+
+def _count_up_to(pattern: re.Pattern, text: str, limit: int) -> int:
+    """Matches of `pattern` in `text`, counting no further than `limit`."""
+    count = 0
+    for _ in pattern.finditer(text):
+        count += 1
+        if count >= limit:
+            break
+    return count
+
+
 class FilingParser:
 
     @staticmethod
-    def clean_html(html: str) -> str:
+    def prepare_soup(html: str) -> BeautifulSoup:
+        """Parses the HTML once and drops what is not filing content (scripts, styles, hidden XBRL),
+        keeping the text of inline XBRL tags."""
         soup = BeautifulSoup(html, "lxml")
-        for tag in soup(["script", "style", "meta", "link", "ix:header", "ix:hidden"]):
-            tag.decompose()
-        for tag in soup.find_all(["ix:nonnumeric", "ix:nonfraction"]):
+        for tag in _tags_named(soup, _REMOVED_TAGS):
+            if not tag.decomposed:  # already gone with a removed ancestor
+                tag.decompose()
+        for tag in _tags_named(soup, _UNWRAPPED_TAGS):
             tag.unwrap()
-        for br in soup.find_all("br"):
-            br.replace_with("\n")
-        for p in soup.find_all(["p", "div", "tr", "table", "h1", "h2", "h3", "h4"]):
-            p.insert_after("\n")
+        return soup
+
+    @staticmethod
+    def soup_text(soup: BeautifulSoup) -> str:
+        """Plain text with line breaks at block boundaries. Changes the soup, so extract tables first."""
+        for tag in soup.find_all(True):
+            if tag.name == "br":
+                tag.replace_with("\n")
+            elif tag.name in _BLOCK_TAGS:
+                tag.insert_after("\n")
         text = soup.get_text(separator="\n", strip=True)
         text = re.sub(r'[ \t\r\f\v]+', ' ', text)
         text = re.sub(r' *\n *', '\n', text)
         text = re.sub(r'\n{3,}', '\n\n', text)
         return text
+
+    @classmethod
+    def clean_html(cls, html: str) -> str:
+        return cls.soup_text(cls.prepare_soup(html))
 
     @staticmethod
     def find_section(
@@ -261,32 +301,58 @@ class FilingParser:
         min_content_length: int = 500,
         max_chars: int = 50000
     ) -> str:
+        flags = re.IGNORECASE | re.MULTILINE
         starts: list[re.Match] = []
         for pattern in start_patterns:
-            starts.extend(re.finditer(pattern, text, flags=re.IGNORECASE | re.MULTILINE))
+            starts.extend(re.finditer(pattern, text, flags=flags))
+        # Each start candidate needs the first end match after it. A filing that repeats a section title as
+        # a page header (JPMorgan has 43 of them) made the old code rescan the rest of a 1.2-million-character
+        # text for every candidate. Now each end pattern is matched across the text once and looked up by
+        # position. The old code searched a copy of the remaining text, where '^' also matches at its first
+        # character, so a match right at the candidate's end is checked separately on a short window.
+        ends = [re.compile(p, flags) for p in end_patterns]
+        positions = [[m.start() for m in p.finditer(text)] for p in ends]
+
+        def end_of(search_start: int) -> int:
+            window = text[search_start:search_start + 2000]
+            best = len(text)
+            for pattern, found in zip(ends, positions):
+                if pattern.match(window):
+                    return search_start
+                i = bisect.bisect_left(found, search_start)
+                if i < len(found):
+                    best = min(best, found[i])
+            return best
 
         for match in sorted(starts, key=lambda m: m.start()):
             search_start = match.end()
-            end_pos = len(text)
-            for end_pattern in end_patterns:
-                end_match = re.search(end_pattern, text[search_start:], flags=re.IGNORECASE | re.MULTILINE)
-                if end_match:
-                    end_pos = min(end_pos, search_start + end_match.start())
-
-            content = text[search_start:end_pos].strip()
-            content = re.sub(r'\n{3,}', '\n\n', content)
-            page_refs = len(re.findall(r'\bpage[s]?\s+\d+\b', content, re.IGNORECASE))
-            words = re.findall(r'\b[A-Za-z][A-Za-z\-]{2,}\b', content)
+            raw = text[search_start:end_of(search_start)]
+            if len(raw) < min_content_length:  # stripping only makes it shorter
+                continue
+            # The cheap tests first, counting only as far as each threshold needs (newlines do not change them).
+            if _count_up_to(_PAGE_REF, raw, 15) >= 15 or _count_up_to(_WORD, raw, 81) <= 80:
+                continue
+            content = re.sub(r'\n{3,}', '\n\n', raw.strip())
             numeric_share = len(re.findall(r'\d', content)) / max(len(content), 1)
 
-            if len(content) >= min_content_length and len(words) > 80 and page_refs < 15 and numeric_share < 0.45:
+            if len(content) >= min_content_length and numeric_share < 0.45:
                 return content[:max_chars]
 
         return ""
 
     @classmethod
+    def parse_filing(cls, html: str) -> tuple[dict, list[dict]]:
+        """Sections and financial tables from one parse of the HTML (each used to parse it separately)."""
+        soup = cls.prepare_soup(html)
+        tables = cls.extract_financial_tables(soup)
+        return cls.sections_from_text(cls.soup_text(soup)), tables
+
+    @classmethod
     def parse_10k(cls, html: str) -> dict:
-        text = cls.clean_html(html)
+        return cls.sections_from_text(cls.clean_html(html))
+
+    @classmethod
+    def sections_from_text(cls, text: str) -> dict:
         item = r'(?:^|\n)\s*item\s+{}\s*[\.\-:]*\s*(?=\n|[A-Z])'
 
         # Title phrases only count at the start of a line. Unanchored, they matched cross-references such as
@@ -336,13 +402,10 @@ class FilingParser:
         return sections
 
 
-    @staticmethod
-    def extract_financial_tables(html: str, max_tables: int = 30) -> list[dict]:
-        soup = BeautifulSoup(html, "lxml")
-        for tag in soup(["script", "style", "meta", "link", "ix:header", "ix:hidden"]):
-            tag.decompose()
-        for tag in soup.find_all(["ix:nonnumeric", "ix:nonfraction"]):
-            tag.unwrap()
+    @classmethod
+    def extract_financial_tables(cls, html_or_soup, max_tables: int = 30) -> list[dict]:
+        """Financial tables from raw HTML, or from a soup made by prepare_soup (not yet passed to soup_text)."""
+        soup = cls.prepare_soup(html_or_soup) if isinstance(html_or_soup, str) else html_or_soup
 
         keywords = {
             "revenue", "revenues", "net sales", "sales", "income", "operations",
@@ -354,7 +417,7 @@ class FilingParser:
             rows = []
             for tr in table.find_all("tr"):
                 cells = []
-                for cell in tr.find_all(["th", "td"]):
+                for cell in _tags_named(tr, {"th", "td"}):
                     text = cell.get_text(" ", strip=True)
                     text = re.sub(r"\s+", " ", text)
                     if text:

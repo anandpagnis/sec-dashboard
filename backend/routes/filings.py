@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, HTTPException, Query
 from sec_client import SECClient
 from parser import FilingParser
@@ -46,19 +47,27 @@ def _records_from_recent(recent: dict) -> list[FilingRecord]:
     return filings
 
 
+# 10-K records from the SEC's archived submission files. Those files cover a closed date range and
+# never change, so each is fetched once per process. A company that files often (JPMorgan has 72 of
+# them) used to wait about 25 seconds while they were fetched one by one on every filing it opened.
+_archived_records: dict[str, list[FilingRecord]] = {}
+
+
+async def _archived_10k_records(filename: str) -> list[FilingRecord]:
+    if filename not in _archived_records:
+        _archived_records[filename] = _records_from_recent(await sec.get_company_submission_file(filename))
+    return _archived_records[filename]
+
+
 async def _all_10k_records(submissions: dict, include_archived: bool = True) -> list[FilingRecord]:
     filings = _records_from_recent(submissions.get("filings", {}).get("recent", {}))
 
     if include_archived:
-        for file_info in submissions.get("filings", {}).get("files", []):
-            filename = file_info.get("name")
-            if not filename:
-                continue
-            try:
-                archived = await sec.get_company_submission_file(filename)
-                filings.extend(_records_from_recent(archived))
-            except Exception:
-                continue
+        names = [f.get("name") for f in submissions.get("filings", {}).get("files", []) if f.get("name")]
+        # Fetched together; the shared rate limiter keeps the SEC request rate under its limit.
+        for result in await asyncio.gather(*(_archived_10k_records(n) for n in names), return_exceptions=True):
+            if isinstance(result, list):
+                filings.extend(result)
 
     deduped: dict[str, FilingRecord] = {}
     for filing in filings:
@@ -69,7 +78,9 @@ async def _all_10k_records(submissions: dict, include_archived: bool = True) -> 
 
 async def _find_filing_record(cik: str, submissions: dict, accession_number: str) -> FilingRecord | None:
     matched: FilingRecord | None = None
-    for filing in await _all_10k_records(submissions, include_archived=True):
+    recent = _records_from_recent(submissions.get("filings", {}).get("recent", {}))
+    in_recent = any(f.accession_number == accession_number for f in recent)
+    for filing in recent if in_recent else await _all_10k_records(submissions, include_archived=True):
         if filing.accession_number == accession_number:
             matched = filing
             if filing.primary_document:
@@ -141,7 +152,15 @@ async def search_company(ticker: str):
 
 @router.get("/filing/{cik}/{accession_number}", response_model=FilingDetail)
 async def get_filing_detail(cik: str, accession_number: str, ticker: str = Query("")):
-    """Fetch and parse a specific 10-K filing."""
+    """Fetch and parse a specific 10-K filing. Parsed filings are kept in the SQLite database, so
+    opening a filing again, or building its Company Brief, needs no download or parsing."""
+    import deps
+    from agent.store import fiscal_year_of
+
+    database = deps.get_database()
+    cached = database.load_filing_by_accession(accession_number)
+    if cached is not None:
+        return cached
     # Get company submissions to find primary document
     try:
         data = await sec.get_company_submissions(cik)
@@ -158,8 +177,8 @@ async def get_filing_detail(cik: str, accession_number: str, ticker: str = Query
     except httpx.HTTPStatusError as e:
         raise HTTPException(status_code=502, detail=f"Could not fetch document: {e}")
 
-    sections = parser.parse_10k(html)
-    financial_tables = parser.extract_financial_tables(html)
+    # One parse for text and tables, in a worker thread so a large filing does not hold up other requests.
+    sections, financial_tables = await asyncio.to_thread(parser.parse_filing, html)
 
     # Try to get financial highlights
     financial_highlights = {}
@@ -169,7 +188,7 @@ async def get_filing_detail(cik: str, accession_number: str, ticker: str = Query
     except Exception:
         pass
 
-    return FilingDetail(
+    detail = FilingDetail(
         ticker=ticker.upper() or data.get("tickers", [""])[0],
         cik=cik,
         company_name=data.get("name", ""),
@@ -180,6 +199,8 @@ async def get_filing_detail(cik: str, accession_number: str, ticker: str = Query
         financial_tables=financial_tables,
         **sections,
     )
+    database.save_filing(detail, fiscal_year_of(detail))
+    return detail
 
 
 @router.get("/financials/{cik}")

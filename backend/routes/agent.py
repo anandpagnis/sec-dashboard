@@ -74,8 +74,16 @@ def _explain(exc: Exception) -> str:
     """Turn a failure to reach the model into a message that says what to do."""
     import httpx
 
+    text = str(exc)
+    if "429" in text or "rate limit" in text.lower():
+        return ("The model provider's free-tier limit was reached (Groq allows about 8,000 tokens a minute). "
+                "Wait a minute and ask again.")
+    if "api_key" in text.lower() or "401" in text:
+        return "The model provider rejected the API key. Check GROQ_API_KEY (free at console.groq.com)."
     if isinstance(exc, (httpx.ConnectError, ConnectionError)):
-        provider = os.getenv("AGENT_PROVIDER", "ollama")
+        from agent.llm import provider_name
+
+        provider = provider_name()
         model = os.getenv("AGENT_MODEL") or ("qwen3:8b" if provider == "ollama" else "the configured model")
         if provider == "ollama":
             return (f"Could not reach Ollama ({exc}). Start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` "

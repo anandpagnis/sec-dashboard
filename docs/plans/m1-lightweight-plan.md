@@ -1,5 +1,10 @@
 # Plan: a lightweight research agent that runs well on an M1 Mac
 
+> **Update, December 2026:** in practice a local model still froze an M1 MacBook Air during the Company
+> Brief. The default is now Groq's free tier (`openai/gpt-oss-120b`) whenever `GROQ_API_KEY` is set, with
+> `LOCAL_EMBED_MODEL=none`, so the laptop only runs the web server and SQLite. Ollama stays as the offline
+> option. See decision 3 and `docs/troubleshooting.md`.
+
 Goal: quick market research on one company, run entirely on an M1 MacBook Air (8 GB or 16 GB of
 memory), with no paid services required, while showing the skills a junior forward deployed engineer
 role asks for. Each phase is usable on its own.

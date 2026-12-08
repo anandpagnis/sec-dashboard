@@ -1,10 +1,16 @@
 """Chat model, memory profile and limits, chosen through environment variables.
 
-On a laptop the model is the slow, memory-hungry part, so the defaults are picked from the machine's
-memory (see MemoryProfile). Everything can be overridden:
+Recommended: a free remote open-source model on Groq, so the laptop runs no model at all. Set
+GROQ_API_KEY (free at console.groq.com) and the app uses openai/gpt-oss-120b automatically; it was the
+only free Groq model that produced valid plans and cited answers in testing (gpt-oss-20b and
+qwen3.8-27b returned malformed tool calls). Without a key, a local Ollama model is used, sized to the
+machine's memory (see MemoryProfile).
 
-AGENT_PROVIDER            ollama (default), groq, openai or anthropic (hosted ones need requirements-hosted.txt)
-AGENT_MODEL               model name; for Ollama the default comes from the memory profile
+AGENT_PROVIDER            groq (default when GROQ_API_KEY is set), ollama (otherwise), openai or anthropic;
+                          openai with AGENT_BASE_URL works with any OpenAI-compatible host (for example OpenRouter)
+AGENT_MODEL               model name; defaults to openai/gpt-oss-120b on Groq, or from the memory profile on Ollama
+AGENT_REASONING_EFFORT    low (default), medium or high, for gpt-oss models: low is fastest
+AGENT_BASE_URL            base URL of an OpenAI-compatible API, with AGENT_PROVIDER=openai
 AGENT_MEMORY_GB           pretend the machine has this much memory (for testing profiles)
 AGENT_OLLAMA_NUM_CTX      context window requested from Ollama, in tokens (default from the profile)
 AGENT_OLLAMA_REASONING    false (default): no "thinking" step, much faster on a laptop;
@@ -26,6 +32,7 @@ from typing import Optional
 from langchain_core.language_models import BaseChatModel
 
 STRUCTURED_METHODS = {"anthropic": "json_schema", "openai": "json_schema", "ollama": "json_schema", "groq": "function_calling"}
+REMOTE_DEFAULTS = {"groq": "openai/gpt-oss-120b"}
 RESERVED_TOKENS = 2500  # room for the system prompt, tool descriptions and the reply
 
 
@@ -70,7 +77,18 @@ def _env_float(name: str) -> Optional[float]:
 
 
 def _provider() -> str:
-    return os.getenv("AGENT_PROVIDER", "ollama").strip().lower()
+    explicit = os.getenv("AGENT_PROVIDER")
+    if explicit:
+        return explicit.strip().lower()
+    return "groq" if os.getenv("GROQ_API_KEY") else "ollama"
+
+
+def provider_name() -> str:
+    return _provider()
+
+
+def is_local() -> bool:
+    return _provider() == "ollama"
 
 
 def ollama_num_ctx() -> int:
@@ -79,7 +97,8 @@ def ollama_num_ctx() -> int:
 
 def default_chat_model_name() -> str:
     """The chat model name in use, so the Local Filing Q&A can share it (one model loaded at a time)."""
-    return os.getenv("AGENT_MODEL") or memory_profile().model
+    provider = _provider()
+    return os.getenv("AGENT_MODEL") or REMOTE_DEFAULTS.get(provider) or memory_profile().model
 
 
 @dataclass(frozen=True)
@@ -119,13 +138,21 @@ def chat_model_from_env() -> BaseChatModel:
     from langchain.chat_models import init_chat_model
 
     provider = _provider()
-    model = os.getenv("AGENT_MODEL") or (memory_profile().model if provider == "ollama" else None)
+    model = os.getenv("AGENT_MODEL") or REMOTE_DEFAULTS.get(provider) or (memory_profile().model if provider == "ollama" else None)
     if not model:
         raise RuntimeError(f"Set AGENT_MODEL to a {provider} model name that supports tool calling.")
     return init_chat_model(model, model_provider=provider, temperature=0, **_provider_options(provider))
 
 
 def _provider_options(provider: str) -> dict:
+    model = os.getenv("AGENT_MODEL") or REMOTE_DEFAULTS.get(provider, "")
+    if provider == "groq":
+        options: dict = {"max_retries": 3}  # the free tier answers 429 when a minute's token budget is used up
+        if "gpt-oss" in model:
+            options["reasoning_effort"] = os.getenv("AGENT_REASONING_EFFORT", "low")
+        return options
+    if provider == "openai" and os.getenv("AGENT_BASE_URL"):
+        return {"base_url": os.getenv("AGENT_BASE_URL"), "max_retries": 3}
     if provider != "ollama":
         return {}
     from sec_client import ollama_base_url

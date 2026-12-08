@@ -11,7 +11,7 @@ from typing import Any
 from models import FilingAnswer, FilingDetail
 from sec_client import SECClient
 
-from agent.llm import default_chat_model_name
+from agent.llm import chat_model_from_env, default_chat_model_name, is_local
 
 
 TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9&.\-]{1,}")
@@ -91,7 +91,8 @@ class FilingRAG:
         evidence = self._format_evidence(selected)
         sources = [self._source_label(c) for c in selected]
         # Same model as the agent by default, so Ollama only holds one chat model in memory.
-        model = os.getenv("LOCAL_LLM_MODEL") or default_chat_model_name()
+        # Same model as the agent: a remote Groq model when GROQ_API_KEY is set, else the local Ollama model.
+        model = (os.getenv("LOCAL_LLM_MODEL") if is_local() else None) or default_chat_model_name()
 
         try:
             facts = await self._extract_facts(question, evidence, model)
@@ -290,6 +291,8 @@ class FilingRAG:
 
     async def _dense(self, question: str, chunks: list[Chunk], limit: int) -> list[tuple[Chunk, float]]:
         embed_model = os.getenv("LOCAL_EMBED_MODEL", "nomic-embed-text")
+        if embed_model.strip().lower() in ("", "none", "off"):
+            return self._term_overlap(question, chunks, limit)  # embeddings switched off: keyword overlap only
         try:
             q_vec = await self._embed(question, embed_model)
             if not q_vec:
@@ -298,13 +301,25 @@ class FilingRAG:
             scored = [(c, self._cosine(q_vec, v)) for c, v in zip(chunks, vectors) if v]
             return sorted(scored, key=lambda x: x[1], reverse=True)[:limit]
         except Exception:
-            q_terms = set(self._tokens(question))
-            scored = []
-            for chunk in chunks:
-                terms = set(self._tokens(chunk.text))
-                score = len(q_terms & terms) / max(math.sqrt(len(terms)), 1)
-                scored.append((chunk, score))
-            return sorted(scored, key=lambda x: x[1], reverse=True)[:limit]
+            return self._term_overlap(question, chunks, limit)
+
+    def _term_overlap(self, question: str, chunks: list[Chunk], limit: int) -> list[tuple[Chunk, float]]:
+        q_terms = set(self._tokens(question))
+        scored = []
+        for chunk in chunks:
+            terms = set(self._tokens(chunk.text))
+            score = len(q_terms & terms) / max(math.sqrt(len(terms)), 1)
+            scored.append((chunk, score))
+        return sorted(scored, key=lambda x: x[1], reverse=True)[:limit]
+
+    async def _complete(self, prompt: str, model: str) -> str:
+        """One completion from the local Ollama model, or from the remote chat model when one is configured."""
+        if is_local():
+            return (await self.sec.ask_ollama(prompt, model=model)).get("response", "").strip()
+        if getattr(self, "_chat", None) is None:
+            self._chat = chat_model_from_env()
+        reply = await self._chat.ainvoke(prompt)
+        return str(reply.content).strip()
 
     async def _embed(self, text: str, model: str) -> list[float]:
         return (await self._embed_many([text], model))[0]
@@ -381,7 +396,7 @@ Evidence:
 {evidence}
 
 Facts:"""
-        return (await self.sec.ask_ollama(prompt, model=model)).get("response", "").strip()
+        return await self._complete(prompt, model)
 
     async def _generate_answer(self, question: str, facts: str, model: str) -> str:
         prompt = f"""You are a financial analyst specializing in SEC filings.
@@ -419,7 +434,7 @@ Facts:
 {facts}
 
 Final answer:"""
-        return (await self.sec.ask_ollama(prompt, model=model)).get("response", "").strip()
+        return await self._complete(prompt, model)
 
     def _format_evidence(self, chunks: list[Chunk]) -> str:
         blocks = []

@@ -18,6 +18,7 @@ def test_number_found_by_unit():
     assert not number_found("Net sales were $12 billion.", {"value": 12_400_000_000, "unit": "usd"})
     assert number_found("Margin was 44.0%.", {"value": 44.0, "unit": "percent"})
     assert number_found("Debt-to-equity was 1.25.", {"value": 1.25, "unit": "ratio"})
+    assert number_found("Liabilities to equity was 90.8%.", {"value": 0.908, "unit": "ratio"})  # same ratio as a percent
     assert not number_found("Debt-to-equity was 1.25%.", {"value": 1.25, "unit": "ratio"})
 
 

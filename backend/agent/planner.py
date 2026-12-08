@@ -38,7 +38,7 @@ from .toolkit import FilingToolkit, ToolInputError, ToolOutput
 from .verify import feedback_message, verify_answer
 
 MAX_STEPS = 6
-RESULT_CHARS = 2500
+RESULT_CHARS = 6000  # per step; compact_result puts the source labels first, so a cut never removes them
 _RESET = {"__reset__": True}
 
 
@@ -125,6 +125,40 @@ async def run_step(toolkit: FilingToolkit, step: PlanStep, question: str) -> Too
     return await toolkit.query_database([step.company], step.query or "")
 
 
+def _source(m: Optional[dict]) -> Optional[dict]:
+    return {"value": m["value"], "accession": m["accession"], "locator": m["locator"]} if m else None
+
+
+def compact_result(result) -> dict:
+    """What the writer sees for one step: the values and their citation labels, without bulky metadata.
+
+    Raw results can run to many thousands of characters for real companies; cutting them used to drop
+    the labels the model must cite, so it invented labels and failed the citation check.
+    """
+    data = result.model_dump(mode="json", exclude_none=True)
+    if "periods" in data and "changes" in data:  # PeriodComparison
+        return {
+            "cite_computed_values_with": {"accession": "computed", "locator": data["locator"]},
+            "metric": data["metric"], "denominator": data.get("denominator"), "is_ratio": data["is_ratio"],
+            "periods": [{"fiscal_year": p["fiscal_year"], "value": p["value"], "numerator": _source(p.get("numerator")),
+                         "denominator": _source(p.get("denominator"))} for p in data["periods"]],
+            "changes": data["changes"],
+        }
+    if "added" in data and "removed" in data:  # RiskFactorDiff
+        def headings(items):
+            return [{"heading": h["heading"], "accession": h["accession"], "locator": h["locator"]} for h in items]
+        return {"from_year": data["from_year"], "to_year": data["to_year"], "added": headings(data["added"]),
+                "removed": headings(data["removed"]), "reworded_count": len(data.get("reworded", [])),
+                "unchanged_count": data["unchanged_count"]}
+    if "line_items" in data:  # StatementResult
+        return {"cite_with": {"accession": data["accession"], "locator": data["locator"]}, "unit": data.get("unit_hint"),
+                "rows": [[li["label"], *li["cells"]] for li in data["line_items"]]}
+    if "passages" in data:  # SearchResult
+        return {"passages": [{"accession": p["accession"], "locator": p["locator"], "section": p["section"], "text": p["text"]}
+                             for p in data["passages"]]}
+    return data
+
+
 def _step_cache_key(task: dict) -> str:
     """Identical steps give identical results, whatever the question's wording, except a search with no
     query of its own, which searches for the question itself."""
@@ -136,7 +170,7 @@ def _step_cache_key(task: dict) -> str:
 def _results_block(results: list[dict]) -> str:
     lines = []
     for r in sorted(results, key=lambda r: r["index"]):
-        head = f"[{r['index'] + 1}] {r['action']} {r['company']}"
+        head = f"Step {r['index'] + 1} ({r['action'].replace('_', ' ')} for {r['company']})"
         lines.append(f"{head}: FAILED: {r['error']}" if not r["ok"] else f"{head}:\n{r['content']}")
     return "\n\n".join(lines) or "No research results."
 
@@ -217,7 +251,7 @@ def build_planner_graph(model: BaseChatModel, toolkit: FilingToolkit, limits: Ag
             write({"type": "progress", "index": index, "message": f"step {index + 1} failed: {exc}"})
             return {"results": [{"index": index, "action": step.action, "company": step.company.upper(), "ok": False,
                                  "error": str(exc), "content": "", "evidence_count": 0}]}
-        content = json.dumps(out.result.model_dump(mode="json", exclude_none=True), separators=(",", ":"))[:RESULT_CHARS]
+        content = json.dumps(compact_result(out.result), separators=(",", ":"))[:RESULT_CHARS]
         write({"type": "progress", "index": index, "message": f"step {index + 1} done: {len(out.evidence)} sourced items"})
         return {
             "results": [{"index": index, "action": step.action, "company": step.company.upper(), "ok": True, "error": None,

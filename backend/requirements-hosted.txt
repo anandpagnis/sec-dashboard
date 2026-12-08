@@ -1,5 +1,4 @@
-# Optional: hosted model providers (about 55 MB). Not needed for local Ollama models.
+# Optional: hosted model providers (about 50 MB). Groq is already in requirements.txt; these are OpenAI and Anthropic.
 -r requirements.txt
-langchain-groq==1.2.1
 langchain-openai==1.8.5
 langchain-anthropic==1.7.13

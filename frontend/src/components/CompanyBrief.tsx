@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { briefMarkdownUrl, CompanyBriefData, getCompanyBrief } from '../services/api'
 
 interface Props {
   ticker: string
+  fiscalYear?: number
 }
 
 function money(value: number | null | undefined): string {
@@ -24,33 +25,77 @@ function fiscalYearEnd(raw?: string | null): string {
   return month ? `${month} ${Number(raw.slice(2))}` : raw
 }
 
+const SECTION_NAMES: Record<string, string> = {
+  risk_factors: 'Risk factors', mda: 'Management discussion', business: 'Business', financials: 'Financial statements',
+  quantitative: 'Market risk',
+}
+
+/** Short readable names for citation locators; the full locator stays in the tooltip. */
+function sourceLabels(locators: string[]): string {
+  const years: string[] = []
+  const others: string[] = []
+  for (const loc of locators) {
+    const xbrl = loc.match(/^xbrl:.*:FY(\d{4})$/)
+    const lines = loc.match(/^(\w+):L(\d+)-L(\d+)$/)
+    const table = loc.match(/^financial_tables:T(\d+)$/)
+    if (xbrl) years.push(xbrl[1])
+    else if (loc.startsWith('computed:')) others.push('calculated from reported figures')
+    else if (lines) others.push(`${SECTION_NAMES[lines[1]] || lines[1]}, line${lines[2] === lines[3] ? ` ${lines[2]}` : `s ${lines[2]}–${lines[3]}`}`)
+    else if (table) others.push(`table ${table[1]}`)
+    else others.push(loc)
+  }
+  const labels = years.length ? [`reported figures, FY${Array.from(new Set(years)).join(', FY')}`] : []
+  return [...labels, ...Array.from(new Set(others))].join('; ')
+}
+
 const pct = (value: number | null | undefined, fraction = true) =>
   value === null || value === undefined ? '—' : `${(fraction ? value * 100 : value).toFixed(1)}%`
 
 const card = {
   background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 'var(--radius)',
-  boxShadow: 'var(--shadow)', padding: '16px 18px', marginTop: 20,
+  boxShadow: 'var(--shadow)', padding: '16px 18px', marginBottom: 28,
 }
 const heading = { fontSize: 12, fontWeight: 600, color: 'var(--text2)', textTransform: 'uppercase' as const, letterSpacing: '0.08em', margin: '18px 0 8px' }
 const cell = { padding: '6px 10px', borderBottom: '1px solid var(--border)', fontSize: 12.5, textAlign: 'right' as const, fontFamily: 'var(--mono)' }
 
-export default function CompanyBrief({ ticker }: Props) {
+export default function CompanyBrief({ ticker, fiscalYear }: Props) {
   const [brief, setBrief] = useState<CompanyBriefData | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loadingCore, setLoadingCore] = useState(true)
+  const [loadingDetails, setLoadingDetails] = useState(true)
+  const [summarizing, setSummarizing] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [withSummary, setWithSummary] = useState(false)
 
-  const load = async () => {
-    setLoading(true)
-    setError(null)
+  // Loads by itself when a filing opens: the figures first, then risk changes and recent activity.
+  useEffect(() => {
+    let cancelled = false
+    const merge = (part: CompanyBriefData) => setBrief(prev => prev ? {
+      ...prev,
+      ...(part.trends.length ? { trends: part.trends, quarters: part.quarters, size_rank: part.size_rank, profile: part.profile, name: part.name } : {}),
+      ...(part.risk_changes || Object.keys(part.section_changes).length || part.events.length || part.insiders
+        ? { risk_changes: part.risk_changes, section_changes: part.section_changes, tone: part.tone, events: part.events, insiders: part.insiders } : {}),
+      notes: Array.from(new Set([...prev.notes, ...part.notes])),
+    } : part)
+    const fail = (e: any) => { if (!cancelled) setError(e?.response?.data?.detail || 'Could not build the brief.') }
+    getCompanyBrief(ticker, { fiscalYear, sections: 'core' })
+      .then(part => { if (!cancelled) merge(part) }).catch(fail).finally(() => { if (!cancelled) setLoadingCore(false) })
+    getCompanyBrief(ticker, { fiscalYear, sections: 'changes,activity' })
+      .then(part => { if (!cancelled) merge(part) }).catch(fail).finally(() => { if (!cancelled) setLoadingDetails(false) })
+    return () => { cancelled = true }
+  }, [ticker, fiscalYear])
+
+  const summarize = async () => {
+    setSummarizing(true)
     try {
-      setBrief(await getCompanyBrief(ticker, withSummary))
+      const withSummary = await getCompanyBrief(ticker, { fiscalYear, sections: 'core,changes', summary: true })
+      setBrief(prev => prev ? { ...prev, summary: withSummary.summary, summary_verification: withSummary.summary_verification,
+        notes: Array.from(new Set([...prev.notes, ...withSummary.notes])) } : withSummary)
     } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Could not build the brief.')
+      setError(e?.response?.data?.detail || 'Could not write the summary.')
     } finally {
-      setLoading(false)
+      setSummarizing(false)
     }
   }
+  const loading = loadingCore || loadingDetails
 
   return (
     <section style={card} className="company-brief">
@@ -60,22 +105,20 @@ export default function CompanyBrief({ ticker }: Props) {
             Company Brief
           </h3>
           <p style={{ fontSize: 12, color: 'var(--text3)', maxWidth: 620 }}>
-            Five-year figures, recent quarters, size rank, risk factor changes, recent events and insider filings, built from
-            SEC data in code. The optional summary uses the local model and must pass the citation check.
+            Five-year figures, recent quarters, size rank, what changed since last year's 10-K, recent events and insider
+            filings, computed from SEC data. The optional summary is written by the model and must pass the citation check.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <label style={{ fontSize: 12, color: 'var(--text2)', display: 'flex', gap: 6, alignItems: 'center' }}>
-            <input type="checkbox" checked={withSummary} onChange={e => setWithSummary(e.target.checked)} disabled={loading} />
-            Add summary
-          </label>
-          <button onClick={load} disabled={loading}
-            style={{ fontSize: 13, fontWeight: 700, padding: '7px 14px', borderRadius: 'var(--radius)', background: 'var(--accent)', color: '#fff', opacity: loading ? 0.65 : 1 }}>
-            {loading ? 'Building…' : brief ? 'Rebuild' : 'Build brief'}
+          {loading && <span style={{ fontSize: 12, color: 'var(--text3)' }}>{loadingCore ? 'Loading figures…' : 'Loading changes and activity…'}</span>}
+          <button onClick={summarize} disabled={loadingCore || summarizing || !!brief?.summary}
+            style={{ fontSize: 13, fontWeight: 700, padding: '7px 14px', borderRadius: 'var(--radius)', background: 'var(--accent)', color: '#fff',
+              opacity: loadingCore || summarizing || brief?.summary ? 0.65 : 1 }}>
+            {summarizing ? 'Writing summary…' : brief?.summary ? 'Summary added' : 'Add summary'}
           </button>
           {brief && (
             <>
-              <a href={briefMarkdownUrl(ticker)} style={{ fontSize: 12, color: 'var(--accent)' }}>Download Markdown</a>
+              <a href={briefMarkdownUrl(ticker, fiscalYear)} style={{ fontSize: 12, color: 'var(--accent)' }}>Download Markdown</a>
               <button onClick={() => window.print()} style={{ fontSize: 12, color: 'var(--text2)', border: '1px solid var(--border2)', borderRadius: 'var(--radius)', padding: '5px 10px' }}>
                 Print
               </button>
@@ -100,12 +143,20 @@ export default function CompanyBrief({ ticker }: Props) {
                 {brief.summary.claims.map((c, i) => (
                   <li key={i} style={{ fontSize: 13, lineHeight: 1.6 }}>
                     {c.text}{' '}
-                    <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--text3)' }}>
-                      [{c.citations.map(x => x.section_or_tag).join(', ')}]
+                    <span title={c.citations.map(x => `${x.accession} ${x.section_or_tag}`).join('\n')}
+                      style={{ fontSize: 11, color: 'var(--text3)', whiteSpace: 'nowrap' }}>
+                      ({sourceLabels(c.citations.map(x => x.section_or_tag))})
                     </span>
                   </li>
                 ))}
               </ul>
+              {brief.summary_verification && (
+                <p style={{ fontSize: 11.5, marginTop: 6, color: brief.summary_verification.passed ? 'var(--green, #2e7d32)' : 'var(--text3)' }}>
+                  {brief.summary_verification.passed
+                    ? `✓ Checked: all ${brief.summary_verification.citations_total} sources exist and every number matches them.`
+                    : 'Claims that failed the check are hidden.'}
+                </p>
+              )}
             </>
           )}
 

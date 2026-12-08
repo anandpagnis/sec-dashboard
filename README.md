@@ -3,11 +3,13 @@
 A research terminal for SEC 10-K filings that runs on a laptop. Search any public ticker, read parsed
 filing sections and financial tables, get a one-click **Company Brief**, and ask multi-step questions
 to a **research agent** whose every quote and number is checked against the filings before it is shown.
-Everything runs locally with an Ollama model; no paid services are needed.
+The model runs remotely on Groq's free tier by default (an open-weight model, `openai/gpt-oss-120b`), so the
+laptop only runs a small web server. An Ollama model on the laptop is the offline option. No paid services.
 
 - Live ticker search, full 10-K history, parsed sections and financial tables
-- **Company Brief:** five-year trend, margins, recent quarters, size rank, risk factor changes, how much
-  the wording changed, recent 8-K events and insider (Form 4) filings, computed from SEC data in code
+- **Company Brief** inside every opened 10-K: five-year trend, margins, recent quarters, size rank, risk
+  factors added since the year before, how much the wording changed, recent 8-K events and insider (Form 4)
+  filings, computed from SEC data in code, with an optional model-written summary that must pass the check
 - **Local Filing Q&A:** single-pass hybrid retrieval (BM25, embeddings, rank fusion, reranking) with evidence chips
 - **Multi-step Research Agent:** LangGraph agent that plans, researches in parallel and writes a cited answer;
   a deterministic check confirms every citation, and unverified claims are withheld
@@ -30,7 +32,55 @@ flowchart LR
 
 ## Quick start (M1 Mac)
 
-Requirements: Python 3.10 or newer (use Homebrew's Python 3.12, not the system 3.9), Node 18+, Ollama.
+Requirements: Python 3.10 or newer (use Homebrew's Python 3.12, not the system 3.9), Node 18+, and a free
+Groq API key from https://console.groq.com/keys.
+
+Backend, in one terminal:
+
+```bash
+cd backend && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+```
+
+Set the key and your contact details (the SEC asks for them) in the same terminal. Add the lines to
+`~/.zshrc` to keep them. Do not commit the key.
+
+```bash
+export GROQ_API_KEY="your-key" SEC_USER_AGENT="Your Name your.email@example.com" LOCAL_EMBED_MODEL=none
+```
+
+```bash
+uvicorn app:app --reload --port 8000
+```
+
+Frontend, in another terminal:
+
+```bash
+cd frontend && npm install && npm run dev
+```
+
+Open http://localhost:5173. API documentation is at http://localhost:8000/docs.
+
+With `GROQ_API_KEY` set, the app uses Groq; without it, it uses Ollama. `LOCAL_EMBED_MODEL=none` makes the
+Q&A rank passages by word overlap instead of calling a local embedding model, so nothing heavy runs on
+the laptop.
+
+### Speed (measured December 2026, Groq free tier)
+
+| Step | First time | Again (from the database) |
+| --- | --- | --- |
+| Open a 10-K (NVIDIA, Microsoft) | 3 to 6 s | under 1 s |
+| Company Brief figures and changes | 2 to 5 s | under 1 s |
+| Model summary (optional) | 2 to 6 s | 2 to 6 s |
+| Research agent question (plan mode) | 2 to 5 s | 2 to 5 s |
+| JPMorgan, the slowest case, whole flow | about 20 s | about 1.5 s |
+
+JPMorgan files thousands of documents a year, so its 10-K history spans 72 archived SEC index files; listing
+them takes about 10 s at the SEC's request rate limit, once per server run. Its 10-K is 12 MB of HTML.
+
+The free tier allows about 8,000 tokens a minute; several summaries or agent questions in quick
+succession can wait for the next minute (one test went from 3 s to 12 s that way).
+
+### Offline option: Ollama
 
 ```bash
 brew install ollama
@@ -47,31 +97,8 @@ conversations; check with `ollama ps` that the size dropped, and drop them if an
 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_MAX_LOADED_MODELS=1 ollama serve
 ```
 
-Backend, in another terminal:
-
-```bash
-cd backend && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
-```
-
-```bash
-export SEC_USER_AGENT="Your Name your.email@example.com"
-```
-
-```bash
-uvicorn app:app --reload --port 8000
-```
-
-Frontend, in another terminal:
-
-```bash
-cd frontend && npm install && npm run dev
-```
-
-Open http://localhost:5173. API documentation is at http://localhost:8000/docs.
-
-### Memory and model choice
-
-The agent picks its model and context window from the Mac's memory (`backend/agent/llm.py`):
+Then start the backend without `GROQ_API_KEY`. The agent picks its model and context window from the
+Mac's memory (`backend/agent/llm.py`):
 
 | Memory | Model | Context window | Approximate memory in use |
 | --- | --- | --- | --- |
@@ -79,14 +106,16 @@ The agent picks its model and context window from the Mac's memory (`backend/age
 | 16 GB | `qwen3.5:4b` | 16,384 tokens | about 5 GB |
 | 32 GB or more | `qwen3.5:9b` | 16,384 tokens | more |
 
-The Local Filing Q&A uses the same model, so Ollama only holds one chat model. Thinking mode is off by
-default for speed. Compare models on your own Mac with `python -m evals.bakeoff` (see below).
+A local model is much slower than Groq and competes with the browser for memory; on an 8 GB or 16 GB Mac
+it can make the whole machine sluggish. Compare models with `python -m evals.bakeoff` (see below).
 
 ## Using the app
 
 1. Search a ticker such as `AAPL`, `MSFT` or `NVDA`.
-2. **Overview tab:** click **Build brief** for the Company Brief; download it as Markdown or print it.
-3. **10-K History:** pick a filing to open the filing view: highlights, tables, sections.
+2. **10-K History:** click **Analyze** on a filing. The filing view opens with the Company Brief at the
+   top, loaded by itself: figures first, then risk factor changes and recent activity. **Add summary**
+   asks the model for a short cited summary. Download the brief as Markdown or print it.
+3. Below the brief: highlights, financial tables and the parsed sections.
 4. **Local Filing Q&A:** quick questions about the open filing.
 5. **Multi-step Research Agent:** questions across years or companies. **Plan** mode (default) makes 2 to 3
    model calls; **Deep** mode lets the model pick tools step by step. Citation chips jump to the cited
@@ -180,7 +209,9 @@ embedded once.
 | Variable | Meaning |
 | --- | --- |
 | `SEC_USER_AGENT` | Your name and email; the SEC asks for real contact details |
-| `AGENT_PROVIDER`, `AGENT_MODEL` | `ollama` (default) or a hosted provider (`pip install -r requirements-hosted.txt`) and its model |
+| `GROQ_API_KEY` | Free Groq key; when set, the app uses Groq's `openai/gpt-oss-120b` |
+| `AGENT_PROVIDER`, `AGENT_MODEL` | `groq` (when a key is set), `ollama` (otherwise), or a hosted provider (`pip install -r requirements-hosted.txt`), and its model |
+| `AGENT_REASONING_EFFORT` | Groq reasoning effort for gpt-oss models: `low` (default), `medium`, `high` |
 | `AGENT_MEMORY_GB`, `AGENT_OLLAMA_NUM_CTX` | Override the memory profile or the context window |
 | `AGENT_OLLAMA_REASONING` | `false` (default), `true` to let the model think first, `auto` for models that cannot |
 | `AGENT_PROMPT_VERSION` | `v1` (default) or `v2` planner and writer prompts |
@@ -189,7 +220,7 @@ embedded once.
 | `AGENT_CHECKPOINT_DB` | SQLite file for conversation memory |
 | `SEC_DASHBOARD_DB` | SQLite file for filings, facts and embeddings |
 | `AGENT_FIXTURES_DIR` | Serve the saved test filings instead of live SEC data |
-| `LOCAL_LLM_MODEL`, `LOCAL_EMBED_MODEL` | Q&A answer model (defaults to the agent's) and embedding model |
+| `LOCAL_LLM_MODEL`, `LOCAL_EMBED_MODEL` | Ollama Q&A model (defaults to the agent's) and embedding model; `LOCAL_EMBED_MODEL=none` ranks by word overlap instead |
 | `OLLAMA_BASE_URL` | Default `http://127.0.0.1:11434` |
 | `LOG_LEVEL`, `LOG_FORMAT` | `INFO` and `json` by default; `LOG_FORMAT=text` for plain logs |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY` | Optional tracing of every agent run in LangSmith |

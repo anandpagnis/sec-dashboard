@@ -59,9 +59,11 @@ total_liabilities, stockholders_equity, long_term_debt, cash, operating_cash_flo
 _WRITER_V1 = """Answer the question using only the research results below. Return structured output:
 - summary: a short answer that only restates the claims.
 - claims: one factual statement each, with at least one citation copied from a result:
-  accession (as given; "computed" for computed results), section_or_tag (the locator as given), and a verbatim
-  quote or the exact value.
-- Write numbers as in the results or rounded: 0.44 as 44.0%, 12400000000 as $12.4 billion.
+  accession (as given; "computed" for computed results) and section_or_tag (the locator as given).
+  For a number, give value: the exact number from the result. For text from a passage or risk factor,
+  give quote: the words copied exactly. Never quote data fields or numbers.
+- In claim text, round numbers for readers: 0.4402 as 44.0%, -1.6494 percentage points as 1.65 points,
+  12400000000 as $12.4 billion. Put the exact number from the result in value.
 - If a needed step failed or the results do not answer the question, set enough_evidence to false and keep only
   claims the results support. Never do arithmetic yourself; use computed results. Not investment advice."""
 

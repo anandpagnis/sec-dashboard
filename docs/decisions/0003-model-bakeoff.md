@@ -25,3 +25,21 @@ cd backend && python -m evals.bakeoff --models qwen3.5:4b,qwen3:4b
 ## Decision
 
 `qwen3.5:4b` is the default for 8 GB and 16 GB Macs (`agent/llm.py::memory_profile`) pending these numbers.
+
+## Update, December 2026: a free remote model by default
+
+Status: decided.
+
+A local model froze an M1 MacBook Air while the user built a Company Brief, which defeats the point of a
+quick research tool. When `GROQ_API_KEY` is set, the app now uses Groq's free tier
+(`agent/llm.py::REMOTE_DEFAULTS`); Ollama remains the offline fallback.
+
+- Model: `openai/gpt-oss-120b`, an open-weight model. Of the free Groq models tried, it was the only one
+  that produced valid tool calls for the planner's structured output. Reasoning effort is `low` for speed
+  (`AGENT_REASONING_EFFORT`).
+- Limits: about 8,000 tokens a minute and about 1,000 requests a day on the free tier. A burst of
+  questions can wait for the next minute; the error message says so.
+- Results: see decision 1 (8 or 9 of 9 labeled questions correct, 100% first-draft citation validity,
+  median 1.7 to 2.7 seconds per question).
+- Trade-off: questions and filing excerpts are sent to Groq. Use Ollama when that is not acceptable.
+
